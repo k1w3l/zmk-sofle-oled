@@ -94,7 +94,12 @@ static bool zmkx_is_left(void) {
 
 static struct zmkx_bind zmkx_default_bind(int layer_index, uint32_t direction) {
     const char *name = layer_index == 1 ? "kp" : "msc";
-    struct zmkx_bind bind = {.id = zmk_behavior_get_local_id(name)};
+    struct zmkx_bind bind = {0};
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_LOCAL_IDS)
+    bind.id = zmk_behavior_get_local_id(name);
+#else
+    ARG_UNUSED(name);
+#endif
     if (layer_index == 1) {
         bind.p1 = direction ? C_VOL_DN : C_VOLUME_UP;
     } else {
@@ -111,6 +116,10 @@ struct zmkx_bind zmkx_encoder_effective(uint8_t layer_id, int layer_index, uint3
 }
 
 static void zmkx_invoke(struct zmkx_bind bind) {
+#if !IS_ENABLED(CONFIG_ZMK_BEHAVIOR_LOCAL_IDS)
+    ARG_UNUSED(bind);
+    return;
+#else
     const char *name = zmk_behavior_find_behavior_name_from_local_id(bind.id);
     if (!name) {
         return;
@@ -129,6 +138,7 @@ static void zmkx_invoke(struct zmkx_bind bind) {
     };
     zmk_behavior_invoke_binding(&binding, event, true);
     zmk_behavior_invoke_binding(&binding, event, false);
+#endif
 }
 
 void zmkx_encoder_invoke(uint32_t direction) {

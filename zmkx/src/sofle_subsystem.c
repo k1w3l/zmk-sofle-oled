@@ -8,7 +8,7 @@
 
 #include <zmk/event_manager.h>
 #include <zmk/studio/rpc.h>
-#include <zmk/sofle.pb.h>
+#include <proto/zmk/sofle.pb.h>
 
 #include <zmk/backlight.h>
 #include <zmk/ble.h>
