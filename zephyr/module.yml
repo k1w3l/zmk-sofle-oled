@@ -1,3 +1,7 @@
+name: zmkx
 build:
   settings:
-     board_root: .
+    board_root: .
+    dts_root: .
+  cmake: zmkx
+  kconfig: zmkx/Kconfig

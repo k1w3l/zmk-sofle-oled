@@ -1,0 +1,5 @@
+description: Encoder direction used by the zmkX knob behavior.
+
+compatible: "zmk,behavior-sofle-turn"
+
+include: one_param.yaml

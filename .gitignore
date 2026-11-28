@@ -3,3 +3,6 @@ zmk/
 modules/
 tools/
 .west/
+# west update local cai em zephyr/; o módulo versionado é só o manifesto
+/zephyr/**
+!/zephyr/module.yml

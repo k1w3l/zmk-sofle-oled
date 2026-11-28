@@ -1,0 +1,114 @@
+syntax = "proto3";
+
+package zmk.sofle;
+
+message Request {
+  oneof request_type {
+    bool sofle_get_state = 1;
+    SetEncoderRequest sofle_set_encoder = 2;
+    SetLightingRequest sofle_set_lighting = 3;
+    BleActionRequest sofle_ble = 4;
+    SetMacroRequest sofle_set_macro = 5;
+    SetOledRequest sofle_set_oled = 6;
+    bool sofle_soft_off = 7;
+  }
+}
+
+message Response {
+  oneof response_type {
+    State sofle_get_state = 1;
+    bool sofle_set_encoder = 2;
+    bool sofle_set_lighting = 3;
+    State sofle_ble = 4;
+    bool sofle_set_macro = 5;
+    bool sofle_set_oled = 6;
+    bool sofle_soft_off = 7;
+  }
+}
+
+message Notification {
+  oneof notification_type {
+    Battery battery = 1;
+    KeyActivity key = 2;
+    State state = 3;
+  }
+}
+
+message Battery {
+  uint32 left = 1;
+  uint32 right = 2;
+}
+
+message EncoderBinding {
+  uint32 layer_id = 1;
+  sint32 cw_behavior_id = 2;
+  uint32 cw_param1 = 3;
+  uint32 cw_param2 = 4;
+  sint32 ccw_behavior_id = 5;
+  uint32 ccw_param1 = 6;
+  uint32 ccw_param2 = 7;
+}
+
+message SetEncoderRequest {
+  EncoderBinding binding = 1;
+}
+
+message Lighting {
+  bool rgb_on = 1;
+  uint32 effect = 2;
+  uint32 hue = 3;
+  uint32 sat = 4;
+  uint32 brt = 5;
+  uint32 backlight = 6;
+  uint32 speed = 7;
+}
+
+message SetLightingRequest {
+  Lighting lighting = 1;
+}
+
+message BleActionRequest {
+  uint32 action = 1;
+  uint32 profile = 2;
+}
+
+message Profile {
+  uint32 index = 1;
+  bool active = 2;
+  bool connected = 3;
+}
+
+message MacroStep {
+  uint32 usage = 1;
+  uint32 delay_ms = 2;
+}
+
+message MacroSlot {
+  uint32 index = 1;
+  repeated MacroStep steps = 2;
+}
+
+message SetMacroRequest {
+  MacroSlot macro = 1;
+}
+
+message SetOledRequest {
+  uint32 side = 1;
+  uint32 mode = 2;
+}
+
+message KeyActivity {
+  uint32 position = 1;
+  bool pressed = 2;
+}
+
+message State {
+  Battery battery = 1;
+  repeated EncoderBinding encoders = 2;
+  Lighting lighting = 3;
+  repeated Profile profiles = 4;
+  uint32 output = 5;
+  repeated MacroSlot macros = 6;
+  uint32 oled_left = 7;
+  uint32 oled_right = 8;
+}

@@ -1,0 +1,5 @@
+description: Plays one of the eight zmkX macro slots.
+
+compatible: "zmk,behavior-sofle-macro"
+
+include: one_param.yaml

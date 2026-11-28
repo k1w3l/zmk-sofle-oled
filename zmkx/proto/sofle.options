@@ -1,0 +1,4 @@
+zmk.sofle.State.encoders max_count:8
+zmk.sofle.State.profiles max_count:5
+zmk.sofle.State.macros max_count:8
+zmk.sofle.MacroSlot.steps max_count:16

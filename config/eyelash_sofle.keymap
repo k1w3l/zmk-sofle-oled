@@ -38,6 +38,36 @@
     };
 
     behaviors {
+        sofle_meta: sofle_meta {
+            compatible = "zmk,behavior-sofle-meta";
+            #binding-cells = <0>;
+            display-name = "zmkX";
+        };
+
+        sofle_turn: sofle_turn {
+            compatible = "zmk,behavior-sofle-turn";
+            #binding-cells = <1>;
+            display-name = "zmkX Knob";
+        };
+
+        sofle_knob: sofle_knob {
+            compatible = "zmk,behavior-sensor-rotate";
+            #sensor-binding-cells = <0>;
+            bindings = <&sofle_turn 0>, <&sofle_turn 1>;
+            tap-ms = <100>;
+        };
+
+        sofle_macro: sofle_macro {
+            compatible = "zmk,behavior-sofle-macro";
+            #binding-cells = <1>;
+            display-name = "zmkX Macro";
+        };
+
+        sofle_oled: sofle_oled {
+            compatible = "zmk,behavior-sofle-oled";
+            #binding-cells = <2>;
+            display-name = "zmkX OLED";
+        };
     };
 
     combos {
@@ -61,7 +91,7 @@
 &kp C_MUTE  &kp LCTRL  &kp LEFT_GUI  &kp LEFT_ALT  &mo 1   &kp SPACE    &kp ENTER        &kp SPACE  &mo 3      &mo 2      &kp RIGHT_SHIFT  &kp DELETE
             >;
 
-            sensor-bindings = <&scroll_encoder>;
+            sensor-bindings = <&sofle_knob>;
             display-name = "L0";
         };
 
@@ -75,7 +105,7 @@
             >;
 
             display-name = "L1";
-            sensor-bindings = <&inc_dec_kp C_VOLUME_UP C_VOL_DN>;
+            sensor-bindings = <&sofle_knob>;
         };
 
         layer_2 {
@@ -88,7 +118,7 @@
             >;
 
             display-name = "L2";
-            sensor-bindings = <&scroll_encoder>;
+            sensor-bindings = <&sofle_knob>;
         };
 
         layer_3 {
@@ -106,7 +136,7 @@
             >;
 
             display-name = "PTBR";
-            sensor-bindings = <&scroll_encoder>;
+            sensor-bindings = <&sofle_knob>;
         };
 
         layer_4 {
@@ -119,7 +149,7 @@
             >;
 
             display-name = "L4";
-            sensor-bindings = <&scroll_encoder>;
+            sensor-bindings = <&sofle_knob>;
         };
     };
 };

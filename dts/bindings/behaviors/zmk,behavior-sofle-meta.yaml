@@ -1,0 +1,5 @@
+description: Marker behavior so zmkX can tell this firmware speaks the sofle extension.
+
+compatible: "zmk,behavior-sofle-meta"
+
+include: zero_param.yaml

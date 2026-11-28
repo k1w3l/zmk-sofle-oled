@@ -1,0 +1,8 @@
+config ZMKX
+	bool "zmkX extension for the Eyelash Sofle"
+	default y
+	select SETTINGS
+	help
+	  Battery, encoder, lighting, BLE, macros and OLED controls on top of
+	  ZMK Studio. The RPC subsystem is only built into the half that has
+	  Studio; the behaviors exist on both halves.
