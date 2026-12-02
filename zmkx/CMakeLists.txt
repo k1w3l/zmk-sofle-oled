@@ -36,19 +36,12 @@ if(CONFIG_ZMKX)
       message(FATAL_ERROR "zmkX failed to patch zmk-studio-messages")
     endif()
 
-    # nanopb_generate_cpp is an add_custom_command, so the .pb.c does not exist
-    # at configure time. The app lists studio.proto explicitly and does not
-    # emit sofle.pb.c for the import. Generate that file once the app has
-    # included nanopb, at the end of zmk/app/CMakeLists.txt.
-    function(zmkx_generate_sofle_pb msgs)
-      list(APPEND CMAKE_MODULE_PATH ${ZEPHYR_BASE}/modules/nanopb)
-      include(nanopb)
-      set(NANOPB_GENERATE_CPP_STANDALONE OFF)
-      nanopb_generate_cpp(sofle_srcs sofle_hdrs RELPATH "${msgs}"
-        "${msgs}/proto/zmk/sofle.proto")
-      target_sources(zmkx_sofle PRIVATE ${sofle_srcs} ${sofle_hdrs})
-    endfunction()
-
-    cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL zmkx_generate_sofle_pb "${_zmkx_msgs}")
+    # nanopb_generate_cpp runs later in zmk/app/CMakeLists.txt and owns the
+    # generator copy. Schedule sofle.pb.c after that, via include(): a function
+    # defined here is not visible in the top-level directory at the end.
+    set(ZMKX_MSGS_DIR "${_zmkx_msgs}" CACHE INTERNAL "zmk-studio-messages checkout")
+    set(ZMKX_SUBSYSTEM_SRC "${CMAKE_CURRENT_LIST_DIR}/src/sofle_subsystem.c" CACHE INTERNAL "sofle RPC source")
+    set(ZMKX_GENERATE_SOFLE "${CMAKE_CURRENT_LIST_DIR}/generate_sofle.cmake" CACHE INTERNAL "sofle.pb.c generator")
+    cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL include "${ZMKX_GENERATE_SOFLE}")
   endif()
 endif()

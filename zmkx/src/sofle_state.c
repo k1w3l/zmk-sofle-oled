@@ -16,6 +16,7 @@
 #include <zmk/behavior.h>
 #include <zmk/battery.h>
 #include <zmk/keymap.h>
+#include <zmk/matrix.h>
 
 #include <zmkx/sofle.h>
 
@@ -142,9 +143,15 @@ static void zmkx_invoke(struct zmkx_bind bind) {
 }
 
 void zmkx_encoder_invoke(uint32_t direction) {
+#if IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+    /* keymap.c is only linked on the central. The peripheral still instantiates
+     * the behavior device, so this entry must not reference those symbols. */
+    ARG_UNUSED(direction);
+#else
     zmk_keymap_layer_index_t index = zmk_keymap_highest_layer_active();
     uint8_t id = zmk_keymap_layer_index_to_id(index);
     zmkx_invoke(zmkx_encoder_effective(id, index, direction));
+#endif
 }
 
 void zmkx_encoder_set(uint8_t layer_id, struct zmkx_bind cw, struct zmkx_bind ccw) {
@@ -222,27 +229,9 @@ void zmkx_speed_set(uint8_t speed) {
 
 uint8_t zmkx_speed_get(void) { return store.speed; }
 
-#if IS_ENABLED(CONFIG_ZMK_DISPLAY) && IS_ENABLED(CONFIG_LVGL)
-#include <lvgl.h>
-
-static lv_obj_t *badge;
-static const char *const oled_names[] = {"Luna", "Bongo", "Estatico", "Off"};
-
-static void zmkx_oled_badge(uint8_t mode) {
-    if (!badge) {
-        badge = lv_label_create(lv_layer_top());
-        lv_obj_align(badge, LV_ALIGN_BOTTOM_MID, 0, 0);
-    }
-    if (mode >= 3) {
-        lv_obj_add_flag(badge, LV_OBJ_FLAG_HIDDEN);
-        return;
-    }
-    lv_obj_clear_flag(badge, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(badge, oled_names[mode]);
-}
-#else
+/* The mode is stored for the host. This library does not inherit the LVGL
+ * include path, and a label on the panel is not the nice_oled animation. */
 static void zmkx_oled_badge(uint8_t mode) { ARG_UNUSED(mode); }
-#endif
 
 void zmkx_oled_apply(uint8_t side, uint8_t mode) {
     if (side > 1 || mode > 3) {

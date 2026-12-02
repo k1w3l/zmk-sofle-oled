@@ -6,3 +6,5 @@ tools/
 # west update local cai em zephyr/; o módulo versionado é só o manifesto
 /zephyr/**
 !/zephyr/module.yml
+# saída do scripts/build-local.sh
+firmware/local/
