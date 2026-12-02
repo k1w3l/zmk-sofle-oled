@@ -27,10 +27,10 @@ message Response {
 }
 
 message Notification {
+  reserved 3;
   oneof notification_type {
     Battery battery = 1;
     KeyActivity key = 2;
-    State state = 3;
   }
 }
 

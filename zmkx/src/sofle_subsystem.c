@@ -9,6 +9,7 @@
 #include <zmk/event_manager.h>
 #include <zmk/studio/rpc.h>
 #include <proto/zmk/sofle.pb.h>
+#include <pb_encode.h>
 
 #include <zmk/backlight.h>
 #include <zmk/ble.h>
@@ -17,7 +18,6 @@
 #include <zmk/rgb_underglow.h>
 #include <zmk/behavior.h>
 #include <zmk/events/battery_state_changed.h>
-#include <zmk/events/position_state_changed.h>
 
 #include <zmkx/sofle.h>
 
@@ -26,6 +26,31 @@ LOG_MODULE_DECLARE(zmkx, CONFIG_ZMK_LOG_LEVEL);
 ZMK_RPC_SUBSYSTEM(sofle)
 
 #define SOFLE_RESPONSE(type, ...) ZMK_RPC_RESPONSE(sofle, type, __VA_ARGS__)
+
+/* Macros go out through a callback: a fixed array of 8 slots x 16 steps made
+ * State, and with it every studio Response/Notification, ~1.4 KB. Those are
+ * built on the stack of whichever thread raises the event. */
+static bool zmkx_encode_macros(pb_ostream_t *stream, const pb_field_t *field, void *const *arg) {
+    ARG_UNUSED(arg);
+    for (uint8_t slot = 0; slot < ZMKX_MACRO_SLOTS; slot++) {
+        const struct zmkx_macro_view *macro = zmkx_macro_get(slot);
+        if (!macro || macro->count == 0) {
+            continue;
+        }
+        zmk_sofle_MacroSlot out = zmk_sofle_MacroSlot_init_zero;
+        out.index = slot;
+        for (uint8_t step = 0; step < macro->count && step < ARRAY_SIZE(out.steps); step++) {
+            out.steps[step].usage = macro->steps[step].usage;
+            out.steps[step].delay_ms = macro->steps[step].delay_ms;
+            out.steps_count++;
+        }
+        if (!pb_encode_tag_for_field(stream, field) ||
+            !pb_encode_submessage(stream, zmk_sofle_MacroSlot_fields, &out)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 static void zmkx_fill_state(zmk_sofle_State *state) {
     *state = (zmk_sofle_State)zmk_sofle_State_init_zero;
@@ -68,19 +93,7 @@ static void zmkx_fill_state(zmk_sofle_State *state) {
         slot->ccw_param2 = ccw.p2;
     }
 
-    for (uint8_t slot = 0; slot < ZMKX_MACRO_SLOTS && state->macros_count < 8; slot++) {
-        const struct zmkx_macro_view *macro = zmkx_macro_get(slot);
-        if (!macro || macro->count == 0) {
-            continue;
-        }
-        zmk_sofle_MacroSlot *out = &state->macros[state->macros_count++];
-        out->index = slot;
-        out->steps_count = macro->count;
-        for (uint8_t step = 0; step < macro->count && step < 16; step++) {
-            out->steps[step].usage = macro->steps[step].usage;
-            out->steps[step].delay_ms = macro->steps[step].delay_ms;
-        }
-    }
+    state->macros.funcs.encode = zmkx_encode_macros;
 
 #if IS_ENABLED(CONFIG_ZMK_BLE)
     int active = zmk_ble_active_profile_index();
@@ -236,35 +249,19 @@ static int zmkx_settings_reset(void) {
 
 ZMK_RPC_SUBSYSTEM_SETTINGS_RESET(sofle, zmkx_settings_reset);
 
-static void zmkx_notify_battery(void) {
-    zmk_sofle_Battery battery = zmk_sofle_Battery_init_zero;
-    battery.left = zmkx_battery_left();
-    battery.right = zmkx_battery_right();
-    raise_zmk_studio_rpc_notification((struct zmk_studio_rpc_notification){
-        .notification = ZMK_RPC_NOTIFICATION(sofle, battery, battery)});
-}
-
+/* No unsolicited RPC notifications. ZMK's RPC writer spins while its 64-byte
+ * TX ring is full, so with no host reading the port a few key presses froze
+ * the thread that raised the event. The host polls sofle_get_state instead. */
 static int zmkx_listener(const zmk_event_t *eh) {
     const struct zmk_battery_state_changed *local = as_zmk_battery_state_changed(eh);
     if (local) {
         zmkx_battery_note_local(local->state_of_charge);
-        zmkx_notify_battery();
         return ZMK_EV_EVENT_BUBBLE;
     }
     const struct zmk_peripheral_battery_state_changed *remote =
         as_zmk_peripheral_battery_state_changed(eh);
     if (remote) {
         zmkx_battery_note_peripheral(remote->state_of_charge);
-        zmkx_notify_battery();
-        return ZMK_EV_EVENT_BUBBLE;
-    }
-    const struct zmk_position_state_changed *pos = as_zmk_position_state_changed(eh);
-    if (pos) {
-        zmk_sofle_KeyActivity activity = zmk_sofle_KeyActivity_init_zero;
-        activity.position = pos->position;
-        activity.pressed = pos->state;
-        raise_zmk_studio_rpc_notification((struct zmk_studio_rpc_notification){
-            .notification = ZMK_RPC_NOTIFICATION(sofle, key, activity)});
     }
     return ZMK_EV_EVENT_BUBBLE;
 }
@@ -272,4 +269,3 @@ static int zmkx_listener(const zmk_event_t *eh) {
 ZMK_LISTENER(zmkx_studio, zmkx_listener);
 ZMK_SUBSCRIPTION(zmkx_studio, zmk_battery_state_changed);
 ZMK_SUBSCRIPTION(zmkx_studio, zmk_peripheral_battery_state_changed);
-ZMK_SUBSCRIPTION(zmkx_studio, zmk_position_state_changed);
