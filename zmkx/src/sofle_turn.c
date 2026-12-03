@@ -8,13 +8,16 @@
 #include <zephyr/device.h>
 #include <drivers/behavior.h>
 #include <zmk/behavior.h>
+#include <zmk/virtual_key_position.h>
 #include <zmkx/sofle.h>
 
 #if DT_HAS_COMPAT_STATUS_OKAY(DT_DRV_COMPAT)
 
+/* sensor-rotate queues its bindings with the sensor's virtual position, so the
+ * knob index (0 left, 1 right) comes back out of event.position. */
 static int on_pressed(struct zmk_behavior_binding *binding, struct zmk_behavior_binding_event event) {
-    ARG_UNUSED(event);
-    zmkx_encoder_invoke(binding->param1);
+    uint8_t sensor = ZMK_SENSOR_POSITION_FROM_VIRTUAL_KEY_POSITION(event.position);
+    zmkx_encoder_invoke(sensor, binding->param1);
     return ZMK_BEHAVIOR_OPAQUE;
 }
 

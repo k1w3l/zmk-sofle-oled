@@ -1,4 +1,5 @@
-zmk.sofle.State.encoders max_count:8
+zmk.sofle.State.encoders max_count:16
 zmk.sofle.State.profiles max_count:5
 zmk.sofle.State.macros type:FT_CALLBACK
-zmk.sofle.MacroSlot.steps max_count:16
+zmk.sofle.MacroSlot.steps max_count:32
+zmk.sofle.Profile.address max_size:18

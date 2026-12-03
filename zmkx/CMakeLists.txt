@@ -12,9 +12,23 @@ if(CONFIG_ZMKX)
     src/sofle_turn.c
     src/sofle_macro.c
     src/sofle_oled.c
+    src/sofle_light.c
   )
 
   if(CONFIG_ZMK_STUDIO_RPC)
+    # Idempotent fixes to zmk's studio transport (zmkx/patches/*.patch). Runs on
+    # every configure, so the local build and the GitHub build both get them.
+    get_filename_component(_zmk_root "${APPLICATION_SOURCE_DIR}/.." ABSOLUTE)
+    execute_process(
+      COMMAND python3 ${CMAKE_CURRENT_LIST_DIR}/apply_zmk_patches.py
+              --zmk ${_zmk_root}
+              --patches ${CMAKE_CURRENT_LIST_DIR}/patches
+      RESULT_VARIABLE _zmkx_zmk_patch
+    )
+    if(NOT _zmkx_zmk_patch EQUAL 0)
+      message(FATAL_ERROR "zmkX failed to apply its patches to zmk")
+    endif()
+
     zephyr_library_sources(src/sofle_subsystem.c)
     # Generated headers are <proto/zmk/sofle.pb.h> under the build directory.
     zephyr_include_directories(${CMAKE_BINARY_DIR})

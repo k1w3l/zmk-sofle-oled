@@ -47,6 +47,7 @@ message EncoderBinding {
   sint32 ccw_behavior_id = 5;
   uint32 ccw_param1 = 6;
   uint32 ccw_param2 = 7;
+  uint32 sensor = 8;        // 0 = left knob, 1 = right knob
 }
 
 message SetEncoderRequest {
@@ -55,12 +56,15 @@ message SetEncoderRequest {
 
 message Lighting {
   bool rgb_on = 1;
-  uint32 effect = 2;
-  uint32 hue = 3;
-  uint32 sat = 4;
-  uint32 brt = 5;
-  uint32 backlight = 6;
-  uint32 speed = 7;
+  uint32 effect = 2;        // ZMK effect index: 0 solid, 1 breathe, 2 spectrum, 3 swirl
+  uint32 hue = 3;           // 0..359
+  uint32 sat = 4;           // 0..100
+  uint32 brt = 5;           // 0..100
+  uint32 backlight = 6;     // 0..100
+  uint32 speed = 7;         // 1..5, absolute
+  bool keep_on = 8;         // never turn off for inactivity
+  uint32 timeout_usb_s = 9; // 0 = never; 30,60,300,600,900,1800,3600
+  uint32 timeout_ble_s = 10;
 }
 
 message SetLightingRequest {
@@ -76,6 +80,8 @@ message Profile {
   uint32 index = 1;
   bool active = 2;
   bool connected = 3;
+  string address = 4;       // "AA:BB:CC:DD:EE:FF", "" when open
+  bool open = 5;            // no bond on this profile
 }
 
 message MacroStep {
@@ -111,4 +117,6 @@ message State {
   repeated MacroSlot macros = 6;
   uint32 oled_left = 7;
   uint32 oled_right = 8;
+  uint32 sensor_count = 9;
+  uint32 macro_steps_max = 10;
 }

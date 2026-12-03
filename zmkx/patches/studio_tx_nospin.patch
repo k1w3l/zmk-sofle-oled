@@ -1,0 +1,54 @@
+--- a/app/src/studio/uart_rpc_transport.c
++++ b/app/src/studio/uart_rpc_transport.c
+@@ -124,18 +124,31 @@
+ 
+     if (uart_irq_tx_ready(uart_dev)) {
+         struct ring_buf *tx_buf = zmk_rpc_get_tx_buf();
+-        uint32_t len;
+-        while ((len = ring_buf_size_get(tx_buf)) > 0) {
+-            uint8_t *buf;
+-            uint32_t claim_len = ring_buf_get_claim(tx_buf, &buf, tx_buf->size);
+-
+-            if (claim_len == 0) {
+-                continue;
+-            }
+-
++        uint8_t *buf;
++        uint32_t claim_len;
++        while ((claim_len = ring_buf_get_claim(tx_buf, &buf, tx_buf->size)) > 0) {
++            /*
++             * The driver may not take everything: the USB CDC ACM ring can be full, in
++             * which case fill returns 0. Never retry in this loop. The driver runs this
++             * callback from its own work queue, which is the only context that drains
++             * its ring, so spinning here freezes the keyboard. Keep the tx interrupt
++             * enabled instead, and the next tx-ready callback resumes the transfer.
++             */
+             int sent = uart_fifo_fill(uart_dev, buf, claim_len);
+ 
+             ring_buf_get_finish(tx_buf, MAX(sent, 0));
++
++            if (sent < claim_len) {
++                break;
++            }
++        }
++
++        /* Re-check after disabling: the RPC thread may have queued data meanwhile. */
++        if (ring_buf_size_get(tx_buf) == 0) {
++            uart_irq_tx_disable(uart_dev);
++            if (ring_buf_size_get(tx_buf) > 0) {
++                uart_irq_tx_enable(uart_dev);
++            }
+         }
+     }
+ }
+--- a/app/src/studio/rpc.c
++++ b/app/src/studio/rpc.c
+@@ -131,6 +131,8 @@
+         uint32_t claim_len = ring_buf_put_claim(&rpc_tx_buf, &write_buf, count - written);
+ 
+         if (claim_len == 0) {
++            /* Ring full: the transport drains it later. Yield instead of spinning on the mutex. */
++            k_sleep(K_MSEC(1));
+             continue;
+         }
+ 

@@ -5,6 +5,8 @@
 
 #include <string.h>
 
+#include <zephyr/devicetree.h>
+#include <zephyr/device.h>
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/settings/settings.h>
@@ -17,10 +19,24 @@
 #include <zmk/battery.h>
 #include <zmk/keymap.h>
 #include <zmk/matrix.h>
+#include <zmk/sensors.h>
 
 #include <zmkx/sofle.h>
 
 LOG_MODULE_REGISTER(zmkx, CONFIG_ZMK_LOG_LEVEL);
+
+#define ZMKX_STORE_VERSION 2
+#define ZMKX_DEFAULT_TIMEOUT_USB_S 600
+#define ZMKX_DEFAULT_TIMEOUT_BLE_S 300
+
+#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW)
+#define ZMKX_DEFAULT_SPEED CONFIG_ZMK_RGB_UNDERGLOW_SPD_START
+#else
+#define ZMKX_DEFAULT_SPEED 3
+#endif
+
+/* The matrix only has two knobs; the keymap sensor list must not outgrow the store. */
+BUILD_ASSERT(ZMK_KEYMAP_SENSORS_LEN <= ZMKX_SENSORS, "zmkX stores encoders for 2 sensors");
 
 struct zmkx_encoder_slot {
     uint8_t custom;
@@ -30,15 +46,31 @@ struct zmkx_encoder_slot {
 
 struct zmkx_persisted {
     uint32_t version;
-    struct zmkx_encoder_slot enc[ZMKX_ENCODER_LAYERS];
+    struct zmkx_encoder_slot enc[ZMKX_ENCODER_LAYERS][ZMKX_SENSORS];
     struct zmkx_macro_view mac[ZMKX_MACRO_SLOTS];
     uint8_t oled[2];
     uint8_t speed;
+    bool keep_on;
+    uint32_t timeout_usb_s;
+    uint32_t timeout_ble_s;
 };
 
 static struct zmkx_persisted store;
-static uint8_t left_bat = 255;
-static uint8_t right_bat = 255;
+
+/* Battery filter, one per side. The first reading after wake can read high while
+ * the cells recover, so a rise is shown only once it has held for a while. Drops
+ * are always shown. */
+#define ZMKX_BAT_RISE_SAMPLES 3
+#define ZMKX_BAT_RISE_HOLD_MS (5 * 60 * 1000)
+
+struct zmkx_bat {
+    uint8_t shown; /* UINT8_MAX until the first reading */
+    uint8_t samples;
+    int64_t since;
+};
+
+static struct zmkx_bat bat_left = {.shown = UINT8_MAX};
+static struct zmkx_bat bat_right = {.shown = UINT8_MAX};
 
 static struct {
     uint8_t slot;
@@ -48,11 +80,17 @@ static struct {
 } player;
 
 static void zmkx_save(void) {
-    store.version = 1;
+    store.version = ZMKX_STORE_VERSION;
     int ret = settings_save_one("zmkx/store", &store, sizeof(store));
     if (ret) {
         LOG_WRN("settings save failed: %d", ret);
     }
+}
+
+static void zmkx_idle_defaults(void) {
+    store.keep_on = false;
+    store.timeout_usb_s = ZMKX_DEFAULT_TIMEOUT_USB_S;
+    store.timeout_ble_s = ZMKX_DEFAULT_TIMEOUT_BLE_S;
 }
 
 static int zmkx_settings_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg) {
@@ -67,23 +105,50 @@ static int zmkx_settings_set(const char *name, size_t len, settings_read_cb read
     if (ret < 0) {
         return ret;
     }
-    if (store.version != 1) {
+    return 0;
+}
+
+/* Runs after every key is loaded, also when none was stored. A blob from another
+ * layout (old version or size) is dropped here, and the defaults apply. */
+static int zmkx_settings_commit(void) {
+    if (store.version != ZMKX_STORE_VERSION) {
         memset(&store, 0, sizeof(store));
+        zmkx_idle_defaults();
+        store.version = ZMKX_STORE_VERSION;
     }
     return 0;
 }
 
-SETTINGS_STATIC_HANDLER_DEFINE(zmkx, "zmkx", NULL, zmkx_settings_set, NULL, NULL);
+SETTINGS_STATIC_HANDLER_DEFINE(zmkx, "zmkx", NULL, zmkx_settings_set, zmkx_settings_commit, NULL);
 
 void zmkx_reset(void) {
     memset(&store, 0, sizeof(store));
+    zmkx_idle_defaults();
+    store.version = ZMKX_STORE_VERSION;
     settings_delete("zmkx/store");
 }
 
-void zmkx_battery_note_local(uint8_t soc) { left_bat = soc; }
-void zmkx_battery_note_peripheral(uint8_t soc) { right_bat = soc; }
-uint8_t zmkx_battery_left(void) { return left_bat; }
-uint8_t zmkx_battery_right(void) { return right_bat; }
+static void zmkx_bat_note(struct zmkx_bat *bat, uint8_t soc) {
+    if (bat->shown == UINT8_MAX || soc <= bat->shown) {
+        bat->shown = soc;
+        bat->samples = 0;
+        return;
+    }
+    int64_t now = k_uptime_get();
+    if (bat->samples == 0) {
+        bat->since = now;
+    }
+    bat->samples++;
+    if (bat->samples >= ZMKX_BAT_RISE_SAMPLES && now - bat->since >= ZMKX_BAT_RISE_HOLD_MS) {
+        bat->shown = soc;
+        bat->samples = 0;
+    }
+}
+
+void zmkx_battery_note_local(uint8_t soc) { zmkx_bat_note(&bat_left, soc); }
+void zmkx_battery_note_peripheral(uint8_t soc) { zmkx_bat_note(&bat_right, soc); }
+uint8_t zmkx_battery_left(void) { return bat_left.shown; }
+uint8_t zmkx_battery_right(void) { return bat_right.shown; }
 
 static bool zmkx_is_left(void) {
 #if IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
@@ -93,8 +158,15 @@ static bool zmkx_is_left(void) {
 #endif
 }
 
+/* ZMK names a behavior by its devicetree device name, which is not the node label:
+ * the key press node is "kp" but its device is "key_press", and "msc" is "mouse_scroll".
+ * Looking up the label gave local id UINT16_MAX, so every default knob action (and
+ * every macro step) was silently dropped. Resolve the names from the nodes. */
+#define ZMKX_KP_DEV DEVICE_DT_NAME(DT_NODELABEL(kp))
+#define ZMKX_MSC_DEV DEVICE_DT_NAME(DT_NODELABEL(msc))
+
 static struct zmkx_bind zmkx_default_bind(int layer_index, uint32_t direction) {
-    const char *name = layer_index == 1 ? "kp" : "msc";
+    const char *name = layer_index == 1 ? ZMKX_KP_DEV : ZMKX_MSC_DEV;
     struct zmkx_bind bind = {0};
 #if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_LOCAL_IDS)
     bind.id = zmk_behavior_get_local_id(name);
@@ -109,9 +181,12 @@ static struct zmkx_bind zmkx_default_bind(int layer_index, uint32_t direction) {
     return bind;
 }
 
-struct zmkx_bind zmkx_encoder_effective(uint8_t layer_id, int layer_index, uint32_t direction) {
-    if (layer_id < ZMKX_ENCODER_LAYERS && store.enc[layer_id].custom) {
-        return direction ? store.enc[layer_id].ccw : store.enc[layer_id].cw;
+/* Both knobs share the defaults of their layer; only custom bindings are per sensor. */
+struct zmkx_bind zmkx_encoder_effective(uint8_t layer_id, int layer_index, uint8_t sensor,
+                                        uint32_t direction) {
+    if (layer_id < ZMKX_ENCODER_LAYERS && sensor < ZMKX_SENSORS &&
+        store.enc[layer_id][sensor].custom) {
+        return direction ? store.enc[layer_id][sensor].ccw : store.enc[layer_id][sensor].cw;
     }
     return zmkx_default_bind(layer_index, direction);
 }
@@ -142,25 +217,26 @@ static void zmkx_invoke(struct zmkx_bind bind) {
 #endif
 }
 
-void zmkx_encoder_invoke(uint32_t direction) {
+void zmkx_encoder_invoke(uint8_t sensor, uint32_t direction) {
 #if IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
     /* keymap.c is only linked on the central. The peripheral still instantiates
      * the behavior device, so this entry must not reference those symbols. */
+    ARG_UNUSED(sensor);
     ARG_UNUSED(direction);
 #else
     zmk_keymap_layer_index_t index = zmk_keymap_highest_layer_active();
     uint8_t id = zmk_keymap_layer_index_to_id(index);
-    zmkx_invoke(zmkx_encoder_effective(id, index, direction));
+    zmkx_invoke(zmkx_encoder_effective(id, index, sensor, direction));
 #endif
 }
 
-void zmkx_encoder_set(uint8_t layer_id, struct zmkx_bind cw, struct zmkx_bind ccw) {
-    if (layer_id >= ZMKX_ENCODER_LAYERS) {
+void zmkx_encoder_set(uint8_t layer_id, uint8_t sensor, struct zmkx_bind cw, struct zmkx_bind ccw) {
+    if (layer_id >= ZMKX_ENCODER_LAYERS || sensor >= ZMKX_SENSORS) {
         return;
     }
-    store.enc[layer_id].custom = 1;
-    store.enc[layer_id].cw = cw;
-    store.enc[layer_id].ccw = ccw;
+    store.enc[layer_id][sensor].custom = 1;
+    store.enc[layer_id][sensor].cw = cw;
+    store.enc[layer_id][sensor].ccw = ccw;
     zmkx_save();
 }
 
@@ -194,11 +270,11 @@ static void zmkx_macro_work(struct k_work *work) {
     struct zmkx_step step = player.macro.steps[player.step++];
     if (step.usage) {
         struct zmk_behavior_binding binding = {
-            .behavior_dev = "kp",
+            .behavior_dev = ZMKX_KP_DEV,
             .param1 = step.usage,
         };
 #if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_LOCAL_IDS_IN_BINDINGS)
-        binding.local_id = zmk_behavior_get_local_id("kp");
+        binding.local_id = zmk_behavior_get_local_id(ZMKX_KP_DEV);
 #endif
         struct zmk_behavior_binding_event event = {.timestamp = k_uptime_get()};
         zmk_behavior_invoke_binding(&binding, event, true);
@@ -227,7 +303,20 @@ void zmkx_speed_set(uint8_t speed) {
     zmkx_save();
 }
 
-uint8_t zmkx_speed_get(void) { return store.speed; }
+uint8_t zmkx_speed_get(void) { return store.speed ? store.speed : ZMKX_DEFAULT_SPEED; }
+
+void zmkx_idle_get(struct zmkx_idle *idle) {
+    idle->keep_on = store.keep_on;
+    idle->usb_s = store.timeout_usb_s;
+    idle->ble_s = store.timeout_ble_s;
+}
+
+void zmkx_idle_save(const struct zmkx_idle *idle) {
+    store.keep_on = idle->keep_on;
+    store.timeout_usb_s = idle->usb_s;
+    store.timeout_ble_s = idle->ble_s;
+    zmkx_save();
+}
 
 /* The mode is stored for the host. This library does not inherit the LVGL
  * include path, and a label on the panel is not the nice_oled animation. */
@@ -237,12 +326,14 @@ void zmkx_oled_apply(uint8_t side, uint8_t mode) {
     if (side > 1 || mode > 3) {
         return;
     }
-    if ((side == 0) != zmkx_is_left()) {
-        return;
-    }
+    /* Both halves store both sides: the central answers sofle_get from its own
+     * store, and the behaviour is global, so it also runs on the peripheral. The
+     * badge is drawn only on the half that owns the side. */
     store.oled[side] = mode;
     zmkx_save();
-    zmkx_oled_badge(mode);
+    if ((side == 0) == zmkx_is_left()) {
+        zmkx_oled_badge(mode);
+    }
 }
 
 static int zmkx_init(void) {
@@ -250,9 +341,9 @@ static int zmkx_init(void) {
 #if IS_ENABLED(CONFIG_ZMK_BATTERY)
     uint8_t soc = zmk_battery_state_of_charge();
     if (zmkx_is_left()) {
-        left_bat = soc;
+        zmkx_battery_note_local(soc);
     } else {
-        right_bat = soc;
+        zmkx_battery_note_peripheral(soc);
     }
 #endif
     return 0;

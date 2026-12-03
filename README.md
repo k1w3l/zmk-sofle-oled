@@ -19,6 +19,20 @@
 > 如果您的键盘于2025年8月22之前更新，请更新最新的固件。
 >
 
+## 对 zmk 的补丁
+
+zmk v0.3.0 的 studio 传输层有两个问题：tx 中断在 USB CDC ACM 缓冲区满时会死循环导致键盘卡死；RPC 写入在缓冲区满时忙等并持有 `rpc_transport_mutex`。这两处由 `zmkx/patches/studio_tx_nospin.patch` 修复，补丁位于 zmkX 模块内，不在 zmk 源码树中。
+
+- `app/src/studio/uart_rpc_transport.c`：tx 中断在 USB CDC ACM 缓冲区满时死循环。
+- `app/src/studio/rpc.c`：tx 缓冲区满时 RPC 写入忙等并持有 `rpc_transport_mutex`。
+
+`zmkx/apply_zmk_patches.py` 负责应用补丁，幂等，运行于两处：
+
+- `scripts/build-local.sh`，在 `west build` 之前。
+- `zmkx/CMakeLists.txt`，每次 configure 且 `CONFIG_ZMK_STUDIO_RPC` 开启时。GitHub 构建（`.github/workflows/build.yml`）通过 `zephyr/module.yml` 加载本模块，因此也会应用补丁；它调用的可复用工作流没有放置自定义步骤的入口。
+
+在本地 zmk 中撤销补丁：`git -C zmk apply -R zmkx/patches/studio_tx_nospin.patch`。
+
 ## 联系我
 
 如需3D打印的模型文件或者键盘有任何异常和故障，请联系380465425@qq.com

@@ -35,6 +35,7 @@
         status = "disabled";
     };
 
+    /* Only the left half has a knob. The right half has a joystick mapped as keys. */
     sensors {
         compatible = "zmk,keymap-sensors";
         triggers-per-rotation = <20>;

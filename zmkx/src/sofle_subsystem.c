@@ -3,8 +3,11 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <zephyr/devicetree.h>
+#include <zephyr/device.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/bluetooth/addr.h>
 
 #include <zmk/event_manager.h>
 #include <zmk/studio/rpc.h>
@@ -26,6 +29,17 @@ LOG_MODULE_DECLARE(zmkx, CONFIG_ZMK_LOG_LEVEL);
 ZMK_RPC_SUBSYSTEM(sofle)
 
 #define SOFLE_RESPONSE(type, ...) ZMK_RPC_RESPONSE(sofle, type, __VA_ARGS__)
+
+/* Timeouts the lighting page offers; anything else is ignored. */
+static bool zmkx_timeout_allowed(uint32_t seconds) {
+    static const uint32_t allowed[] = {0, 30, 60, 300, 600, 900, 1800, 3600};
+    for (size_t i = 0; i < ARRAY_SIZE(allowed); i++) {
+        if (allowed[i] == seconds) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /* Macros go out through a callback: a fixed array of 8 slots x 16 steps made
  * State, and with it every studio Response/Notification, ~1.4 KB. Those are
@@ -58,6 +72,8 @@ static void zmkx_fill_state(zmk_sofle_State *state) {
     state->battery.left = zmkx_battery_left();
     state->battery.right = zmkx_battery_right();
     state->has_lighting = true;
+    state->sensor_count = ZMKX_SENSORS;
+    state->macro_steps_max = ZMKX_MACRO_STEPS;
 
 #if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW)
     bool on = false;
@@ -73,6 +89,11 @@ static void zmkx_fill_state(zmk_sofle_State *state) {
     state->lighting.backlight = zmk_backlight_get_brt();
 #endif
     state->lighting.speed = zmkx_speed_get();
+    struct zmkx_idle idle;
+    zmkx_idle_get(&idle);
+    state->lighting.keep_on = idle.keep_on;
+    state->lighting.timeout_usb_s = idle.usb_s;
+    state->lighting.timeout_ble_s = idle.ble_s;
     state->oled_left = zmkx_oled_mode(0);
     state->oled_right = zmkx_oled_mode(1);
 
@@ -81,16 +102,19 @@ static void zmkx_fill_state(zmk_sofle_State *state) {
         if (id == UINT8_MAX) {
             break;
         }
-        struct zmkx_bind cw = zmkx_encoder_effective(id, index, 0);
-        struct zmkx_bind ccw = zmkx_encoder_effective(id, index, 1);
-        zmk_sofle_EncoderBinding *slot = &state->encoders[state->encoders_count++];
-        slot->layer_id = id;
-        slot->cw_behavior_id = cw.id;
-        slot->cw_param1 = cw.p1;
-        slot->cw_param2 = cw.p2;
-        slot->ccw_behavior_id = ccw.id;
-        slot->ccw_param1 = ccw.p1;
-        slot->ccw_param2 = ccw.p2;
+        for (uint8_t sensor = 0; sensor < ZMKX_SENSORS; sensor++) {
+            struct zmkx_bind cw = zmkx_encoder_effective(id, index, sensor, 0);
+            struct zmkx_bind ccw = zmkx_encoder_effective(id, index, sensor, 1);
+            zmk_sofle_EncoderBinding *slot = &state->encoders[state->encoders_count++];
+            slot->layer_id = id;
+            slot->sensor = sensor;
+            slot->cw_behavior_id = cw.id;
+            slot->cw_param1 = cw.p1;
+            slot->cw_param2 = cw.p2;
+            slot->ccw_behavior_id = ccw.id;
+            slot->ccw_param1 = ccw.p1;
+            slot->ccw_param2 = ccw.p2;
+        }
     }
 
     state->macros.funcs.encode = zmkx_encode_macros;
@@ -102,10 +126,15 @@ static void zmkx_fill_state(zmk_sofle_State *state) {
         count = 5;
     }
     for (uint8_t profile = 0; profile < count; profile++) {
-        state->profiles[state->profiles_count].index = profile;
-        state->profiles[state->profiles_count].active = active == profile;
-        state->profiles[state->profiles_count].connected = zmk_ble_profile_is_connected(profile);
-        state->profiles_count++;
+        zmk_sofle_Profile *out = &state->profiles[state->profiles_count++];
+        out->index = profile;
+        out->active = active == profile;
+        out->connected = zmk_ble_profile_is_connected(profile);
+        out->open = zmk_ble_profile_is_open(profile);
+        if (!out->open) {
+            bt_addr_to_str(&zmk_ble_profile_address(profile)->a, out->address,
+                           sizeof(out->address));
+        }
     }
     struct zmk_endpoint_instance endpoint = zmk_endpoints_selected();
     state->output = endpoint.transport == ZMK_TRANSPORT_BLE ? 1 : 0;
@@ -127,36 +156,40 @@ zmk_studio_Response sofle_set_encoder(const zmk_studio_Request *req) {
     struct zmkx_bind ccw = {.id = set->binding.ccw_behavior_id,
                             .p1 = set->binding.ccw_param1,
                             .p2 = set->binding.ccw_param2};
-    zmkx_encoder_set(set->binding.layer_id, cw, ccw);
+    if (set->binding.sensor >= ZMKX_SENSORS) {
+        return SOFLE_RESPONSE(sofle_set_encoder, false);
+    }
+    zmkx_encoder_set(set->binding.layer_id, set->binding.sensor, cw, ccw);
     return SOFLE_RESPONSE(sofle_set_encoder, true);
 }
 
 zmk_studio_Response sofle_set_lighting(const zmk_studio_Request *req) {
     const zmk_sofle_Lighting *light = &req->subsystem.sofle.request_type.sofle_set_lighting.lighting;
 #if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW)
-    if (light->rgb_on) {
-        zmk_rgb_underglow_on();
-    } else {
-        zmk_rgb_underglow_off();
-    }
-    zmk_rgb_underglow_select_effect(light->effect);
-    zmk_rgb_underglow_set_hsb((struct zmk_led_hsb){.h = light->hue, .s = light->sat, .b = light->brt});
-    int delta = (int)light->speed - (int)zmkx_speed_get();
-    if (delta > 5) {
-        delta = 5;
-    } else if (delta < -5) {
-        delta = -5;
-    }
-    if (delta) {
-        zmk_rgb_underglow_change_spd(delta);
-        zmkx_speed_set(zmkx_speed_get() + delta);
-    }
+    /* Global behaviors: the right half follows through the same call. */
+    uint8_t speed = light->speed < 1 ? 1 : (light->speed > 5 ? 5 : light->speed);
+    zmkx_light_rgb(light->rgb_on);
+    zmkx_light_effect(light->effect);
+    zmkx_light_hsb(light->hue, light->sat, light->brt);
+    zmkx_light_speed(speed);
 #else
     ARG_UNUSED(light);
 #endif
 #if IS_ENABLED(CONFIG_ZMK_BACKLIGHT)
-    zmk_backlight_set_brt(light->backlight);
+    zmkx_light_backlight(light->backlight > 100 ? 100 : light->backlight);
 #endif
+
+    struct zmkx_idle idle;
+    zmkx_idle_get(&idle);
+    idle.keep_on = light->keep_on;
+    if (zmkx_timeout_allowed(light->timeout_usb_s)) {
+        idle.usb_s = light->timeout_usb_s;
+    }
+    if (zmkx_timeout_allowed(light->timeout_ble_s)) {
+        idle.ble_s = light->timeout_ble_s;
+    }
+    zmkx_idle_save(&idle);
+    zmkx_light_refresh();
     return SOFLE_RESPONSE(sofle_set_lighting, true);
 }
 
@@ -181,6 +214,15 @@ zmk_studio_Response sofle_ble(const zmk_studio_Request *req) {
         break;
     case 5:
         zmk_endpoints_select_transport(ZMK_TRANSPORT_BLE);
+        break;
+    case 6:
+        zmk_ble_prof_disconnect(action->profile);
+        break;
+    case 7:
+        zmk_ble_prof_next();
+        break;
+    case 8:
+        zmk_ble_prof_prev();
         break;
     default:
         break;
@@ -208,15 +250,19 @@ zmk_studio_Response sofle_set_macro(const zmk_studio_Request *req) {
     return SOFLE_RESPONSE(sofle_set_macro, true);
 }
 
+/* Device names, not node labels (see sofle_state.c). */
+#define ZMKX_OLED_DEV DEVICE_DT_NAME(DT_NODELABEL(sofle_oled))
+#define ZMKX_SOFT_OFF_DEV DEVICE_DT_NAME(DT_NODELABEL(soft_off))
+
 zmk_studio_Response sofle_set_oled(const zmk_studio_Request *req) {
     const zmk_sofle_SetOledRequest *set = &req->subsystem.sofle.request_type.sofle_set_oled;
     struct zmk_behavior_binding binding = {
-        .behavior_dev = "sofle_oled",
+        .behavior_dev = ZMKX_OLED_DEV,
         .param1 = set->side,
         .param2 = set->mode,
     };
 #if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_LOCAL_IDS_IN_BINDINGS)
-    binding.local_id = zmk_behavior_get_local_id("sofle_oled");
+    binding.local_id = zmk_behavior_get_local_id(ZMKX_OLED_DEV);
 #endif
     struct zmk_behavior_binding_event event = {.timestamp = k_uptime_get()};
     zmk_behavior_invoke_binding(&binding, event, true);
@@ -225,9 +271,9 @@ zmk_studio_Response sofle_set_oled(const zmk_studio_Request *req) {
 
 zmk_studio_Response sofle_soft_off(const zmk_studio_Request *req) {
     ARG_UNUSED(req);
-    struct zmk_behavior_binding binding = {.behavior_dev = "soft_off"};
+    struct zmk_behavior_binding binding = {.behavior_dev = ZMKX_SOFT_OFF_DEV};
 #if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_LOCAL_IDS_IN_BINDINGS)
-    binding.local_id = zmk_behavior_get_local_id("soft_off");
+    binding.local_id = zmk_behavior_get_local_id(ZMKX_SOFT_OFF_DEV);
 #endif
     struct zmk_behavior_binding_event event = {.timestamp = k_uptime_get()};
     zmk_behavior_invoke_binding(&binding, event, true);
