@@ -79,10 +79,17 @@ static void zmkx_fill_state(zmk_sofle_State *state) {
     bool on = false;
     zmk_rgb_underglow_get_state(&on);
     struct zmk_led_hsb color = zmk_rgb_underglow_calc_hue(0);
+    /* With a colour per profile the live colour may be a profile's: the host gets the
+     * user's base, so it is not saved back as the base. Brightness stays live. */
+    uint32_t hue = color.h;
+    uint32_t sat = color.s;
+    if (zmkx_layer_color_get()) {
+        zmkx_light_base_get(&hue, &sat);
+    }
     state->lighting.rgb_on = on;
     state->lighting.effect = zmk_rgb_underglow_calc_effect(0);
-    state->lighting.hue = color.h;
-    state->lighting.sat = color.s;
+    state->lighting.hue = hue;
+    state->lighting.sat = sat;
     state->lighting.brt = color.b;
 #endif
 #if IS_ENABLED(CONFIG_ZMK_BACKLIGHT)
@@ -96,13 +103,33 @@ static void zmkx_fill_state(zmk_sofle_State *state) {
     state->lighting.timeout_ble_s = idle.ble_s;
     state->oled_left = zmkx_oled_mode(0);
     state->oled_right = zmkx_oled_mode(1);
+    state->lighting.layer_color = zmkx_layer_color_get();
+    state->layers_max = ZMK_KEYMAP_LAYERS_LEN;
+    state->active_profile = zmkx_active_profile();
+    for (uint8_t i = 0; i < zmkx_layer_style_count(); i++) {
+        const struct zmkx_layer_style *style = zmkx_layer_style_at(i);
+        zmk_sofle_LayerStyle *out = &state->layer_styles[state->layer_styles_count++];
+        out->layer_id = style->layer_id;
+        out->profile = style->profile;
+        out->hue = style->hue;
+        out->sat = style->sat;
+    }
 
-    for (int index = 0; index < 8; index++) {
+    /* One entry per keymap layer and sensor, within the layers zmkX stores and the
+     * room the State message has (encoders max_count in proto/sofle.options). */
+    int layers_max = ZMK_KEYMAP_LAYERS_LEN;
+    if (layers_max > ZMKX_ENCODER_LAYERS) {
+        layers_max = ZMKX_ENCODER_LAYERS;
+    }
+    for (int index = 0; index < layers_max; index++) {
         uint8_t id = zmk_keymap_layer_index_to_id(index);
         if (id == UINT8_MAX) {
             break;
         }
         for (uint8_t sensor = 0; sensor < ZMKX_SENSORS; sensor++) {
+            if (state->encoders_count >= ARRAY_SIZE(state->encoders)) {
+                break;
+            }
             struct zmkx_bind cw = zmkx_encoder_effective(id, index, sensor, 0);
             struct zmkx_bind ccw = zmkx_encoder_effective(id, index, sensor, 1);
             zmk_sofle_EncoderBinding *slot = &state->encoders[state->encoders_count++];
@@ -169,8 +196,11 @@ zmk_studio_Response sofle_set_lighting(const zmk_studio_Request *req) {
     /* Global behaviors: the right half follows through the same call. */
     uint8_t speed = light->speed < 1 ? 1 : (light->speed > 5 ? 5 : light->speed);
     zmkx_light_rgb(light->rgb_on);
-    zmkx_light_effect(light->effect);
+    if (light->effect < ZMKX_EFFECT_COUNT) {
+        zmkx_light_effect(light->effect);
+    }
     zmkx_light_hsb(light->hue, light->sat, light->brt);
+    zmkx_light_base(light->hue, light->sat);
     zmkx_light_speed(speed);
 #else
     ARG_UNUSED(light);
@@ -189,8 +219,62 @@ zmk_studio_Response sofle_set_lighting(const zmk_studio_Request *req) {
         idle.ble_s = light->timeout_ble_s;
     }
     zmkx_idle_save(&idle);
+    zmkx_layer_color_set(light->layer_color);
     zmkx_light_refresh();
     return SOFLE_RESPONSE(sofle_set_lighting, true);
+}
+
+zmk_studio_Response sofle_set_layer_style(const zmk_studio_Request *req) {
+    const zmk_sofle_LayerStyle *in = &req->subsystem.sofle.request_type.sofle_set_layer_style.style;
+    /* Checked on the wide fields before the narrow store types. */
+    if (in->layer_id > UINT8_MAX || in->hue > 359 || in->sat > 100) {
+        return SOFLE_RESPONSE(sofle_set_layer_style, false);
+    }
+    struct zmkx_layer_style style = {
+        .layer_id = in->layer_id,
+        .profile = in->profile,
+        .hue = in->hue,
+        .sat = in->sat,
+    };
+    bool ok = zmkx_layer_style_set(&style);
+    if (ok) {
+        zmkx_light_refresh();
+    }
+    return SOFLE_RESPONSE(sofle_set_layer_style, ok);
+}
+
+/* A profile is layer id 0 or a layer whose style says so. The id must also be in the
+ * keymap order: a style can outlive its layer, and such an id is refused here. */
+static bool zmkx_is_profile(uint8_t layer_id) {
+    if (layer_id == 0) {
+        return true;
+    }
+    struct zmkx_layer_style style = {0};
+    return zmkx_layer_style_find(layer_id, &style) && style.profile;
+}
+
+static bool zmkx_in_keymap_order(uint8_t layer_id) {
+    for (int index = 0; index < ZMK_KEYMAP_LAYERS_LEN; index++) {
+        if (zmk_keymap_layer_index_to_id(index) == layer_id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+zmk_studio_Response sofle_activate_profile(const zmk_studio_Request *req) {
+    uint32_t id = req->subsystem.sofle.request_type.sofle_activate_profile;
+    if (id >= ZMK_KEYMAP_LAYER_ID_INVAL || !zmkx_in_keymap_order(id) || !zmkx_is_profile(id)) {
+        return SOFLE_RESPONSE(sofle_activate_profile, false);
+    }
+    /* The layer-changed listener re-colours the lights. */
+    int err = zmk_keymap_layer_to(id);
+    return SOFLE_RESPONSE(sofle_activate_profile, err == 0);
+}
+
+zmk_studio_Response sofle_get_active_profile(const zmk_studio_Request *req) {
+    ARG_UNUSED(req);
+    return SOFLE_RESPONSE(sofle_get_active_profile, (uint32_t)zmkx_active_profile());
 }
 
 zmk_studio_Response sofle_ble(const zmk_studio_Request *req) {
@@ -287,6 +371,9 @@ ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_ble, ZMK_STUDIO_RPC_HANDLER_SECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_set_macro, ZMK_STUDIO_RPC_HANDLER_SECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_set_oled, ZMK_STUDIO_RPC_HANDLER_SECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_soft_off, ZMK_STUDIO_RPC_HANDLER_SECURED);
+ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_set_layer_style, ZMK_STUDIO_RPC_HANDLER_SECURED);
+ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_activate_profile, ZMK_STUDIO_RPC_HANDLER_SECURED);
+ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_get_active_profile, ZMK_STUDIO_RPC_HANDLER_UNSECURED);
 
 static int zmkx_settings_reset(void) {
     zmkx_reset();

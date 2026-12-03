@@ -3,3 +3,4 @@ zmk.sofle.State.profiles max_count:5
 zmk.sofle.State.macros type:FT_CALLBACK
 zmk.sofle.MacroSlot.steps max_count:32
 zmk.sofle.Profile.address max_size:18
+zmk.sofle.State.layer_styles max_count:8

@@ -20,6 +20,7 @@
 #include <zmk/matrix.h>
 #include <zmk/rgb_underglow.h>
 #include <zmk/events/endpoint_changed.h>
+#include <zmk/events/layer_state_changed.h>
 #include <zmk/events/position_state_changed.h>
 #include <zmk/events/sensor_event.h>
 
@@ -46,6 +47,7 @@ LOG_MODULE_DECLARE(zmkx, CONFIG_ZMK_LOG_LEVEL);
 static struct k_work_delayable idle_work;
 static struct k_work wake_work;
 static struct k_work refresh_work;
+static struct k_work layer_work;
 
 /* Set when the timer switched the lights off; the flags remember what to restore. */
 static volatile bool asleep; /* read from the input thread, written on the work queue */
@@ -66,6 +68,126 @@ static void light_global(const char *dev, uint32_t param1, uint32_t param2) {
         .timestamp = k_uptime_get(),
     };
     zmk_behavior_invoke_binding(&binding, event, true);
+}
+
+/* Colour per profile. `base` is the user's Lighting hue/sat, the colour used when no
+ * profile style applies. It is the stored base when there is one (it survives reboot;
+ * ZMK's own colour does not, since by then it may hold a profile colour). Without one,
+ * it is read from ZMK's current colour, before this file changes that colour. `sent`
+ * is the last colour this file sent, so a layer change that keeps the same colour
+ * sends nothing. */
+static struct {
+    bool known;
+    uint32_t hue;
+    uint32_t sat;
+} base;
+
+static struct {
+    bool valid;
+    uint32_t hue;
+    uint32_t sat;
+} sent;
+
+static void base_ensure(void) {
+    if (base.known) {
+        return;
+    }
+    uint16_t hue = 0;
+    uint8_t sat = 0;
+    base.known = true;
+    if (zmkx_layer_base_get(&hue, &sat)) {
+        base.hue = hue;
+        base.sat = sat;
+        return;
+    }
+#if ZMKX_HAS_RGB
+    struct zmk_led_hsb cur = zmk_rgb_underglow_calc_hue(0);
+    base.hue = cur.h;
+    base.sat = cur.s;
+#endif
+}
+
+void zmkx_light_base(uint32_t hue, uint32_t sat) {
+    base.known = true;
+    base.hue = hue & 0xFFFF;
+    base.sat = sat & 0xFF;
+    zmkx_layer_base_set((uint16_t)base.hue, (uint8_t)base.sat);
+    sent.valid = false;
+}
+
+void zmkx_light_base_get(uint32_t *hue, uint32_t *sat) {
+    base_ensure();
+    *hue = base.hue;
+    *sat = base.sat;
+}
+
+/* Walks the active layers from the highest index down and takes the first one that is
+ * a profile. Layer id 0 is always a profile and always active, so the walk ends there
+ * at the latest. Styles of ids that are not in the keymap order are never reached,
+ * because only ids from the order are visited. On return, *styled says whether that
+ * layer has a style, and *style holds it. */
+static zmk_keymap_layer_id_t profile_walk(bool *styled, struct zmkx_layer_style *style) {
+    *styled = false;
+    for (int index = zmk_keymap_highest_layer_active(); index >= 0; index--) {
+        zmk_keymap_layer_id_t id = zmk_keymap_layer_index_to_id(index);
+        if (id == ZMK_KEYMAP_LAYER_ID_INVAL || !zmk_keymap_layer_active(id)) {
+            continue;
+        }
+        struct zmkx_layer_style found;
+        bool has = zmkx_layer_style_find(id, &found);
+        if (id == 0 || (has && found.profile)) {
+            if (has) {
+                *styled = true;
+                *style = found;
+            }
+            return id;
+        }
+    }
+    return 0;
+}
+
+uint8_t zmkx_active_profile(void) {
+    bool styled = false;
+    struct zmkx_layer_style style = {0};
+    return profile_walk(&styled, &style);
+}
+
+/* Runs on the work queue. */
+static void color_update(void) {
+#if ZMKX_HAS_RGB
+    bool on = false;
+    if (zmk_rgb_underglow_get_state(&on) != 0 || !on || !zmkx_layer_color_get()) {
+        return;
+    }
+
+    struct zmk_led_hsb cur = zmk_rgb_underglow_calc_hue(0);
+    base_ensure();
+
+    uint32_t hue = base.hue;
+    uint32_t sat = base.sat;
+    bool styled = false;
+    struct zmkx_layer_style style = {0};
+    profile_walk(&styled, &style);
+    if (styled) {
+        hue = style.hue;
+        sat = style.sat;
+    }
+
+    if (sent.valid && sent.hue == hue && sent.sat == sat) {
+        return;
+    }
+    /* Same packing as RGB_COLOR_HSB(); the brightness stays the current one. */
+    uint32_t packed = ((hue & 0xFFFF) << 16) | ((sat & 0xFF) << 8) | (cur.b & 0xFF);
+    light_global(ZMKX_RGB_DEV, RGB_COLOR_HSB_CMD, packed);
+    sent.valid = true;
+    sent.hue = hue;
+    sent.sat = sat;
+#endif
+}
+
+static void layer_color_work(struct k_work *work) {
+    ARG_UNUSED(work);
+    color_update();
 }
 
 static uint32_t idle_timeout_s(void) {
@@ -148,6 +270,7 @@ static void refresh_expire(struct k_work *work) {
     ARG_UNUSED(work);
     asleep = false;
     idle_arm();
+    color_update();
 }
 
 void zmkx_light_refresh(void) { k_work_submit(&refresh_work); }
@@ -164,6 +287,11 @@ static void activity(void) {
 }
 
 static int light_listener(const zmk_event_t *eh) {
+    if (as_zmk_layer_state_changed(eh)) {
+        /* Only queue the work here: the listener runs in the input path. */
+        k_work_submit(&layer_work);
+        return ZMK_EV_EVENT_BUBBLE;
+    }
     const struct zmk_position_state_changed *pos = as_zmk_position_state_changed(eh);
     if (pos) {
         if (pos->state) {
@@ -185,6 +313,7 @@ ZMK_LISTENER(zmkx_light, light_listener);
 ZMK_SUBSCRIPTION(zmkx_light, zmk_position_state_changed);
 ZMK_SUBSCRIPTION(zmkx_light, zmk_sensor_event);
 ZMK_SUBSCRIPTION(zmkx_light, zmk_endpoint_changed);
+ZMK_SUBSCRIPTION(zmkx_light, zmk_layer_state_changed);
 
 void zmkx_light_rgb(bool on) {
 #if ZMKX_HAS_RGB
@@ -241,6 +370,7 @@ static int light_init(void) {
     k_work_init_delayable(&idle_work, idle_expire);
     k_work_init(&wake_work, wake_expire);
     k_work_init(&refresh_work, refresh_expire);
+    k_work_init(&layer_work, layer_color_work);
     k_work_submit(&refresh_work);
     return 0;
 }

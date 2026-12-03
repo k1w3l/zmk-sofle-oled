@@ -1,0 +1,102 @@
+diff --git i/app/src/rgb_underglow.c w/app/src/rgb_underglow.c
+index 3453fb44..a2ec8be8 100644
+--- i/app/src/rgb_underglow.c
++++ w/app/src/rgb_underglow.c
+@@ -8,6 +8,7 @@
+ #include <zephyr/init.h>
+ #include <zephyr/kernel.h>
+ #include <zephyr/settings/settings.h>
++#include <zephyr/random/random.h>
+ 
+ #include <math.h>
+ #include <stdlib.h>
+@@ -49,6 +50,8 @@ enum rgb_underglow_effect {
+     UNDERGLOW_EFFECT_BREATHE,
+     UNDERGLOW_EFFECT_SPECTRUM,
+     UNDERGLOW_EFFECT_SWIRL,
++    UNDERGLOW_EFFECT_FIRE,
++    UNDERGLOW_EFFECT_FIRE_SWIRL,
+     UNDERGLOW_EFFECT_NUMBER // Used to track number of underglow effects
+ };
+ 
+@@ -175,6 +178,67 @@ static void zmk_rgb_underglow_effect_swirl(void) {
+     state.animation_step = state.animation_step % HUE_MAX;
+ }
+ 
++/* Each pixel keeps a heat value that cools on every step. Random sparks put a pixel
++ * back near full heat. The flame colour is built from the set colour (state.color), so
++ * a red base burns red-to-yellow and a blue base burns blue. animation_speed sets the
++ * number of steps per tick, so higher speeds flicker faster. */
++#define FIRE_COOL_MAX 24
++#define FIRE_SPARK_PERCENT 40
++
++static uint8_t fire_heat[STRIP_NUM_PIXELS];
++
++/* Flame colour at a heat, from the set colour. The hue moves up to 40 degrees (toward
++ * yellow) at full heat. The saturation falls to 60% of the set one there, so the tip is
++ * lighter. The brightness is heat times the set brightness. */
++static struct zmk_led_hsb fire_color(uint8_t heat) {
++    struct zmk_led_hsb hsb = state.color;
++    hsb.h = (state.color.h + heat * 40 / 255) % HUE_MAX;
++    hsb.s = state.color.s * (100 - 40 * heat / 255) / 100;
++    hsb.b = heat * state.color.b / 255;
++    return hsb;
++}
++
++static void zmk_rgb_underglow_effect_fire(void) {
++    for (uint8_t step = 0; step < state.animation_speed; step++) {
++        for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
++            uint32_t cool = sys_rand32_get() % (FIRE_COOL_MAX + 1);
++            fire_heat[i] = fire_heat[i] > cool ? fire_heat[i] - cool : 0;
++        }
++
++        if (sys_rand32_get() % 100 < FIRE_SPARK_PERCENT) {
++            fire_heat[sys_rand32_get() % STRIP_NUM_PIXELS] = 200 + sys_rand32_get() % 56;
++        }
++    }
++
++    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
++        pixels[i] = hsb_to_rgb(hsb_scale_zero_max(fire_color(fire_heat[i])));
++    }
++}
++
++/* Triangle wave over one 256-step turn: 0 at phase 0, 254 at phase 128. */
++static uint8_t fire_wave(uint8_t phase) {
++    return phase < 128 ? (uint8_t)(phase * 2) : (uint8_t)((255 - phase) * 2);
++}
++
++#define FIRE_SWIRL_FLICKER 60
++
++/* A band of heat runs round the strip: the triangle wave over each pixel's position,
++ * shifted by animation_step, with random flicker on top. The wave repeats every 256
++ * steps, so animation_step wraps at 256 (a 360 wrap would jump). */
++static void zmk_rgb_underglow_effect_fire_swirl(void) {
++    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
++        uint32_t position = (uint32_t)i * 256 / STRIP_NUM_PIXELS;
++        uint8_t phase = (uint8_t)(position + state.animation_step);
++        int flicker = (int)(sys_rand32_get() % (2 * FIRE_SWIRL_FLICKER + 1)) - FIRE_SWIRL_FLICKER;
++        int heat = CLAMP(fire_wave(phase) + flicker, 0, 255);
++
++        pixels[i] = hsb_to_rgb(hsb_scale_zero_max(fire_color((uint8_t)heat)));
++    }
++
++    state.animation_step += state.animation_speed;
++    state.animation_step = state.animation_step % 256;
++}
++
+ static void zmk_rgb_underglow_tick(struct k_work *work) {
+     switch (state.current_effect) {
+     case UNDERGLOW_EFFECT_SOLID:
+@@ -189,6 +253,12 @@ static void zmk_rgb_underglow_tick(struct k_work *work) {
+     case UNDERGLOW_EFFECT_SWIRL:
+         zmk_rgb_underglow_effect_swirl();
+         break;
++    case UNDERGLOW_EFFECT_FIRE:
++        zmk_rgb_underglow_effect_fire();
++        break;
++    case UNDERGLOW_EFFECT_FIRE_SWIRL:
++        zmk_rgb_underglow_effect_fire_swirl();
++        break;
+     }
+ 
+     int err = led_strip_update_rgb(led_strip, pixels, STRIP_NUM_PIXELS);

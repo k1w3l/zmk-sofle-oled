@@ -24,11 +24,12 @@ The studio transport in zmk v0.3.0 has two bugs that freeze the keyboard or star
 
 - `app/src/studio/uart_rpc_transport.c`: the tx ISR loops forever when the USB CDC ACM ring is full.
 - `app/src/studio/rpc.c`: the RPC writer busy-spins holding `rpc_transport_mutex` when the tx ring is full.
+- `app/src/rgb_underglow.c`: adds the fire lighting effect (`UNDERGLOW_EFFECT_FIRE`) from `zmkx/patches/underglow_fire.patch`; applied on both halves.
 
 `zmkx/apply_zmk_patches.py` applies the patches. It is idempotent and runs in two places:
 
 - `scripts/build-local.sh`, before `west build`.
-- `zmkx/CMakeLists.txt`, on every configure when `CONFIG_ZMK_STUDIO_RPC` is set. The GitHub build (`.github/workflows/build.yml`) loads the module through `zephyr/module.yml`, so it gets the patch this way. The reusable workflow it calls has no hook for a custom step.
+- `zmkx/CMakeLists.txt`, on every configure, whether or not `CONFIG_ZMK_STUDIO_RPC` is set. The GitHub build (`.github/workflows/build.yml`) loads the module through `zephyr/module.yml`, so it gets the patch this way. The reusable workflow it calls has no hook for a custom step.
 
 To revert the patch in a local checkout: `git -C zmk apply -R zmkx/patches/studio_tx_nospin.patch`.
 

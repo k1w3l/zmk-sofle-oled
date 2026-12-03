@@ -25,11 +25,12 @@ zmk v0.3.0 的 studio 传输层有两个问题：tx 中断在 USB CDC ACM 缓冲
 
 - `app/src/studio/uart_rpc_transport.c`：tx 中断在 USB CDC ACM 缓冲区满时死循环。
 - `app/src/studio/rpc.c`：tx 缓冲区满时 RPC 写入忙等并持有 `rpc_transport_mutex`。
+- `app/src/rgb_underglow.c`：加入火焰灯效（`UNDERGLOW_EFFECT_FIRE`），由 `zmkx/patches/underglow_fire.patch` 添加，左右两半都会应用。
 
 `zmkx/apply_zmk_patches.py` 负责应用补丁，幂等，运行于两处：
 
 - `scripts/build-local.sh`，在 `west build` 之前。
-- `zmkx/CMakeLists.txt`，每次 configure 且 `CONFIG_ZMK_STUDIO_RPC` 开启时。GitHub 构建（`.github/workflows/build.yml`）通过 `zephyr/module.yml` 加载本模块，因此也会应用补丁；它调用的可复用工作流没有放置自定义步骤的入口。
+- `zmkx/CMakeLists.txt`，每次 configure，与 `CONFIG_ZMK_STUDIO_RPC` 是否开启无关。GitHub 构建（`.github/workflows/build.yml`）通过 `zephyr/module.yml` 加载本模块，因此也会应用补丁；它调用的可复用工作流没有放置自定义步骤的入口。
 
 在本地 zmk 中撤销补丁：`git -C zmk apply -R zmkx/patches/studio_tx_nospin.patch`。
 

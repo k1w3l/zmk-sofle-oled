@@ -37,6 +37,7 @@ LOG_MODULE_REGISTER(zmkx, CONFIG_ZMK_LOG_LEVEL);
 
 /* The matrix only has two knobs; the keymap sensor list must not outgrow the store. */
 BUILD_ASSERT(ZMK_KEYMAP_SENSORS_LEN <= ZMKX_SENSORS, "zmkX stores encoders for 2 sensors");
+BUILD_ASSERT(ZMK_KEYMAP_LAYERS_LEN <= ZMKX_ENCODER_LAYERS, "zmkX stores encoders for 16 layers");
 
 struct zmkx_encoder_slot {
     uint8_t custom;
@@ -56,6 +57,31 @@ struct zmkx_persisted {
 };
 
 static struct zmkx_persisted store;
+
+/* Colour per profile lives in its own key (zmkx/ls), so a new layout here never
+ * drops the blob above. Version 1 had only the styles; version 2 appends the base
+ * hue/sat. A version 1 record is shorter and is still read, with the base unset. */
+#define ZMKX_LAYERS_VERSION 2
+
+struct zmkx_layers_v1 {
+    uint32_t version;
+    bool layer_color;
+    uint8_t count;
+    struct zmkx_layer_style styles[ZMKX_LAYER_STYLES];
+};
+
+struct zmkx_layers_persisted {
+    uint32_t version;
+    bool layer_color;
+    uint8_t count;
+    struct zmkx_layer_style styles[ZMKX_LAYER_STYLES];
+    bool base_known;
+    uint16_t base_hue;
+    uint8_t base_sat;
+};
+
+static struct zmkx_layers_persisted layers;
+static struct k_work_delayable layers_save_work;
 
 /* Battery filter, one per side. The first reading after wake can read high while
  * the cells recover, so a rise is shown only once it has held for a while. Drops
@@ -87,6 +113,18 @@ static void zmkx_save(void) {
     }
 }
 
+static void zmkx_layers_save_work(struct k_work *work) {
+    ARG_UNUSED(work);
+    int ret = settings_save_one("zmkx/ls", &layers, sizeof(layers));
+    if (ret) {
+        LOG_WRN("layer settings save failed: %d", ret);
+    }
+}
+
+static void zmkx_layers_save(void) {
+    k_work_reschedule(&layers_save_work, K_MSEC(CONFIG_ZMK_SETTINGS_SAVE_DEBOUNCE));
+}
+
 static void zmkx_idle_defaults(void) {
     store.keep_on = false;
     store.timeout_usb_s = ZMKX_DEFAULT_TIMEOUT_USB_S;
@@ -95,6 +133,26 @@ static void zmkx_idle_defaults(void) {
 
 static int zmkx_settings_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg) {
     const char *next;
+    if (settings_name_steq(name, "ls", &next) && !next) {
+        if (len == sizeof(layers)) {
+            int ret = read_cb(cb_arg, &layers, sizeof(layers));
+            return ret < 0 ? ret : 0;
+        }
+        if (len == sizeof(struct zmkx_layers_v1)) {
+            /* Old record: keep the styles and layer_color, base stays unset. */
+            struct zmkx_layers_v1 old;
+            int ret = read_cb(cb_arg, &old, sizeof(old));
+            if (ret < 0) {
+                return ret;
+            }
+            memset(&layers, 0, sizeof(layers));
+            layers.version = ZMKX_LAYERS_VERSION;
+            layers.layer_color = old.layer_color;
+            layers.count = old.count;
+            memcpy(layers.styles, old.styles, sizeof(old.styles));
+        }
+        return 0;
+    }
     if (!settings_name_steq(name, "store", &next) || next) {
         return -ENOENT;
     }
@@ -116,6 +174,13 @@ static int zmkx_settings_commit(void) {
         zmkx_idle_defaults();
         store.version = ZMKX_STORE_VERSION;
     }
+    if (layers.version != ZMKX_LAYERS_VERSION) {
+        memset(&layers, 0, sizeof(layers));
+        layers.version = ZMKX_LAYERS_VERSION;
+    }
+    if (layers.count > ZMKX_LAYER_STYLES) {
+        layers.count = ZMKX_LAYER_STYLES;
+    }
     return 0;
 }
 
@@ -126,6 +191,73 @@ void zmkx_reset(void) {
     zmkx_idle_defaults();
     store.version = ZMKX_STORE_VERSION;
     settings_delete("zmkx/store");
+
+    memset(&layers, 0, sizeof(layers));
+    layers.version = ZMKX_LAYERS_VERSION;
+    settings_delete("zmkx/ls");
+}
+
+bool zmkx_layer_style_find(uint8_t layer_id, struct zmkx_layer_style *out) {
+    for (uint8_t i = 0; i < zmkx_layer_style_count(); i++) {
+        if (layers.styles[i].layer_id == layer_id) {
+            if (out) {
+                *out = layers.styles[i];
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+uint8_t zmkx_layer_style_count(void) {
+    return layers.count > ZMKX_LAYER_STYLES ? ZMKX_LAYER_STYLES : layers.count;
+}
+
+const struct zmkx_layer_style *zmkx_layer_style_at(uint8_t index) {
+    return index < zmkx_layer_style_count() ? &layers.styles[index] : NULL;
+}
+
+/* Upsert by layer id. Ids outside the keymap, or colours out of range, are refused. */
+bool zmkx_layer_style_set(const struct zmkx_layer_style *style) {
+    if (!style || style->layer_id >= ZMK_KEYMAP_LAYERS_LEN || style->hue > 359 || style->sat > 100) {
+        return false;
+    }
+    for (uint8_t i = 0; i < zmkx_layer_style_count(); i++) {
+        if (layers.styles[i].layer_id == style->layer_id) {
+            layers.styles[i] = *style;
+            zmkx_layers_save();
+            return true;
+        }
+    }
+    if (layers.count >= ZMKX_LAYER_STYLES) {
+        return false;
+    }
+    layers.styles[layers.count++] = *style;
+    zmkx_layers_save();
+    return true;
+}
+
+bool zmkx_layer_color_get(void) { return layers.layer_color; }
+
+void zmkx_layer_color_set(bool on) {
+    layers.layer_color = on;
+    zmkx_layers_save();
+}
+
+bool zmkx_layer_base_get(uint16_t *hue, uint8_t *sat) {
+    if (!layers.base_known) {
+        return false;
+    }
+    *hue = layers.base_hue;
+    *sat = layers.base_sat;
+    return true;
+}
+
+void zmkx_layer_base_set(uint16_t hue, uint8_t sat) {
+    layers.base_known = true;
+    layers.base_hue = hue;
+    layers.base_sat = sat;
+    zmkx_layers_save();
 }
 
 static void zmkx_bat_note(struct zmkx_bat *bat, uint8_t soc) {
@@ -338,6 +470,7 @@ void zmkx_oled_apply(uint8_t side, uint8_t mode) {
 
 static int zmkx_init(void) {
     k_work_init_delayable(&player.work, zmkx_macro_work);
+    k_work_init_delayable(&layers_save_work, zmkx_layers_save_work);
 #if IS_ENABLED(CONFIG_ZMK_BATTERY)
     uint8_t soc = zmk_battery_state_of_charge();
     if (zmkx_is_left()) {

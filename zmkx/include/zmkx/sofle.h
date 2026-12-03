@@ -17,6 +17,9 @@ struct zmkx_step {
 #define ZMKX_MACRO_SLOTS 8
 #define ZMKX_MACRO_STEPS 32
 #define ZMKX_ENCODER_LAYERS 16
+/* ZMK underglow effects: solid, breathe, spectrum, swirl, fire, fire swirl
+ * (UNDERGLOW_EFFECT_NUMBER). */
+#define ZMKX_EFFECT_COUNT 6
 #define ZMKX_SENSORS 1 /* only the left knob; the proto keeps `sensor` for compatibility */
 
 struct zmkx_macro_view {
@@ -53,6 +56,29 @@ uint8_t zmkx_speed_get(void);
 void zmkx_idle_get(struct zmkx_idle *idle);
 void zmkx_idle_save(const struct zmkx_idle *idle);
 
+/* Colour per profile. A style is kept per layer id; up to ZMKX_LAYER_STYLES of them. */
+#define ZMKX_LAYER_STYLES 8
+struct zmkx_layer_style {
+    uint8_t layer_id;
+    bool profile;
+    uint16_t hue;
+    uint8_t sat;
+};
+
+bool zmkx_layer_style_find(uint8_t layer_id, struct zmkx_layer_style *out);
+uint8_t zmkx_layer_style_count(void);
+const struct zmkx_layer_style *zmkx_layer_style_at(uint8_t index);
+bool zmkx_layer_style_set(const struct zmkx_layer_style *style);
+bool zmkx_layer_color_get(void);
+void zmkx_layer_color_set(bool on);
+/* The user's base hue/sat, stored with the layer styles (zmkx/ls). Get returns false until set. */
+bool zmkx_layer_base_get(uint16_t *hue, uint8_t *sat);
+void zmkx_layer_base_set(uint16_t hue, uint8_t sat);
+
+/* Layer id of the active profile: the highest active layer that is a profile (id 0 is
+ * always one). Also the base of the per-profile colour. */
+uint8_t zmkx_active_profile(void);
+
 /* Central only: global behavior calls and the inactivity timer for the lights. */
 void zmkx_light_rgb(bool on);
 void zmkx_light_effect(uint32_t effect);
@@ -60,5 +86,8 @@ void zmkx_light_hsb(uint32_t hue, uint32_t sat, uint32_t brt);
 void zmkx_light_speed(uint8_t speed);
 void zmkx_light_backlight(uint8_t brt);
 void zmkx_light_refresh(void);
+/* Lighting hue/sat as the user set them; the per-profile colour falls back to them. */
+void zmkx_light_base(uint32_t hue, uint32_t sat);
+void zmkx_light_base_get(uint32_t *hue, uint32_t *sat);
 
 void zmkx_reset(void);
