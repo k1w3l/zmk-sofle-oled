@@ -1,0 +1,24 @@
+diff --git i/app/src/studio/gatt_rpc_transport.c w/app/src/studio/gatt_rpc_transport.c
+index f0ab3152..46154077 100644
+--- i/app/src/studio/gatt_rpc_transport.c
++++ w/app/src/studio/gatt_rpc_transport.c
+@@ -72,11 +72,16 @@ static ssize_t write_rpc_req(struct bt_conn *conn, const struct bt_gatt_attr *at
+         uint8_t *buffer;
+         uint32_t claim_len = ring_buf_put_claim(rpc_buf, &buffer, len - copied);
+ 
+-        if (claim_len > 0) {
+-            memcpy(buffer, ((uint8_t *)buf) + copied, claim_len);
+-            copied += claim_len;
++        if (claim_len == 0) {
++            /* Full RX ring: rpc_main is not draining it. Spinning here would hold the BT RX
++             * thread forever, so drop the rest of this write instead. */
++            LOG_WRN("RPC RX ring full, dropping %u bytes", len - copied);
++            ring_buf_put_finish(rpc_buf, 0);
++            break;
+         }
+ 
++        memcpy(buffer, ((uint8_t *)buf) + copied, claim_len);
++        copied += claim_len;
+         ring_buf_put_finish(rpc_buf, claim_len);
+     }
+ 

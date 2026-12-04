@@ -1,6 +1,76 @@
---- a/app/src/studio/uart_rpc_transport.c
-+++ b/app/src/studio/uart_rpc_transport.c
-@@ -124,18 +124,31 @@
+diff --git i/app/src/studio/rpc.c w/app/src/studio/rpc.c
+index 7b8dd605..28c87a4f 100644
+--- i/app/src/studio/rpc.c
++++ w/app/src/studio/rpc.c
+@@ -119,9 +119,15 @@ RING_BUF_DECLARE(rpc_tx_buf, CONFIG_ZMK_STUDIO_RPC_TX_BUF_SIZE);
+ 
+ struct ring_buf *zmk_rpc_get_tx_buf(void) { return &rpc_tx_buf; }
+ 
++/* How long a response may wait for the TX ring to drain before it is dropped. The drain
++ * runs on the system work queue, which can be waiting for rpc_transport_mutex (held here)
++ * in refresh_selected_transport(). Without a bound, that wait is a permanent deadlock. */
++#define ZMK_RPC_TX_FULL_GIVE_UP_MS 500
++
+ static bool rpc_tx_buffer_write(pb_ostream_t *stream, const uint8_t *buf, size_t count) {
+     void *user_data = stream->state;
+     size_t written = 0;
++    int64_t full_since = 0;
+ 
+     bool escape_byte_already_written = false;
+     do {
+@@ -131,8 +137,18 @@ static bool rpc_tx_buffer_write(pb_ostream_t *stream, const uint8_t *buf, size_t
+         uint32_t claim_len = ring_buf_put_claim(&rpc_tx_buf, &write_buf, count - written);
+ 
+         if (claim_len == 0) {
++            /* Ring full: yield, but only for a bounded time, then give up the message. */
++            int64_t now = k_uptime_get();
++            if (full_since == 0) {
++                full_since = now;
++            } else if (now - full_since > ZMK_RPC_TX_FULL_GIVE_UP_MS) {
++                LOG_ERR("RPC TX ring not draining, dropping the rest of the response");
++                return false;
++            }
++            k_sleep(K_MSEC(1));
+             continue;
+         }
++        full_since = 0;
+ 
+         int escapes_written = 0;
+         for (int i = 0; i < claim_len && write_idx < claim_len; i++) {
+@@ -177,6 +193,8 @@ static pb_ostream_t pb_ostream_for_tx_buf(void *user_data) {
+ }
+ 
+ static int send_response(const zmk_studio_Response *resp) {
++    int ret = 0;
++
+     k_mutex_lock(&rpc_transport_mutex, K_FOREVER);
+ 
+     if (!selected_transport) {
+@@ -199,7 +217,9 @@ static int send_response(const zmk_studio_Response *resp) {
+ #if !IS_ENABLED(CONFIG_NANOPB_NO_ERRMSG)
+         LOG_ERR("Failed to encode the message %s", stream.errmsg);
+ #endif // !IS_ENABLED(CONFIG_NANOPB_NO_ERRMSG)
+-        return -EINVAL;
++        /* Must still release the mutex: returning here left it locked for good. */
++        ret = -EINVAL;
++        goto exit;
+     }
+ 
+     framing_byte = FRAMING_EOF;
+@@ -209,7 +229,7 @@ static int send_response(const zmk_studio_Response *resp) {
+ 
+ exit:
+     k_mutex_unlock(&rpc_transport_mutex);
+-    return 0;
++    return ret;
+ }
+ 
+ static void rpc_main(void) {
+diff --git i/app/src/studio/uart_rpc_transport.c w/app/src/studio/uart_rpc_transport.c
+index d4a4de83..b4845493 100644
+--- i/app/src/studio/uart_rpc_transport.c
++++ w/app/src/studio/uart_rpc_transport.c
+@@ -124,18 +124,31 @@ static void serial_cb(const struct device *dev, void *user_data) {
  
      if (uart_irq_tx_ready(uart_dev)) {
          struct ring_buf *tx_buf = zmk_rpc_get_tx_buf();
@@ -41,14 +111,3 @@
          }
      }
  }
---- a/app/src/studio/rpc.c
-+++ b/app/src/studio/rpc.c
-@@ -131,6 +131,8 @@
-         uint32_t claim_len = ring_buf_put_claim(&rpc_tx_buf, &write_buf, count - written);
- 
-         if (claim_len == 0) {
-+            /* Ring full: the transport drains it later. Yield instead of spinning on the mutex. */
-+            k_sleep(K_MSEC(1));
-             continue;
-         }
- 
