@@ -1,16 +1,17 @@
 diff --git i/app/src/rgb_underglow.c w/app/src/rgb_underglow.c
-index 3453fb44..a2ec8be8 100644
+index 3453fb44..1b9b9d2f 100644
 --- i/app/src/rgb_underglow.c
 +++ w/app/src/rgb_underglow.c
-@@ -8,6 +8,7 @@
+@@ -8,6 +8,8 @@
  #include <zephyr/init.h>
  #include <zephyr/kernel.h>
  #include <zephyr/settings/settings.h>
 +#include <zephyr/random/random.h>
++#include <zephyr/sys/util.h>
  
  #include <math.h>
  #include <stdlib.h>
-@@ -49,6 +50,8 @@ enum rgb_underglow_effect {
+@@ -49,6 +51,8 @@ enum rgb_underglow_effect {
      UNDERGLOW_EFFECT_BREATHE,
      UNDERGLOW_EFFECT_SPECTRUM,
      UNDERGLOW_EFFECT_SWIRL,
@@ -19,7 +20,7 @@ index 3453fb44..a2ec8be8 100644
      UNDERGLOW_EFFECT_NUMBER // Used to track number of underglow effects
  };
  
-@@ -175,6 +178,67 @@ static void zmk_rgb_underglow_effect_swirl(void) {
+@@ -175,6 +179,90 @@ static void zmk_rgb_underglow_effect_swirl(void) {
      state.animation_step = state.animation_step % HUE_MAX;
  }
  
@@ -60,34 +61,57 @@ index 3453fb44..a2ec8be8 100644
 +    }
 +}
 +
-+/* Triangle wave over one 256-step turn: 0 at phase 0, 254 at phase 128. */
-+static uint8_t fire_wave(uint8_t phase) {
-+    return phase < 128 ? (uint8_t)(phase * 2) : (uint8_t)((255 - phase) * 2);
-+}
++/* A flame comet circles the ring of LEDs. The ring is split into slots of 256 units,
++ * one per LED, so it is STRIP_NUM_PIXELS * 256 units long. swirl_order[k] is the pixel
++ * that sits at circular slot k. The default is the chain order 0, 1, ..., N-1. Edit the
++ * table if the chain is not wired in a circle. The table is built by LISTIFY, so it
++ * works for any N. */
++#define SWIRL_SLOT(i, _) i
++#define SWIRL_RING (STRIP_NUM_PIXELS * 256)
++#define SWIRL_TAIL 768 /* the tail fades to 0 over 3 LEDs */
++#define SWIRL_GLOW 128 /* slots this close ahead of the head get a soft glow */
++#define SWIRL_STEP_SPEED1 30 /* units per tick at speed 1; see the speed formula below */
++#define SWIRL_EMBER 25 /* heat of the unlit background, and the floor of the tail and glow */
 +
-+#define FIRE_SWIRL_FLICKER 60
++static const uint8_t swirl_order[STRIP_NUM_PIXELS] = {
++    LISTIFY(STRIP_NUM_PIXELS, SWIRL_SLOT, (, ), 0)};
 +
-+/* A band of heat runs round the strip: the triangle wave over each pixel's position,
-+ * shifted by animation_step, with random flicker on top. The wave repeats every 256
-+ * steps, so animation_step wraps at 256 (a 360 wrap would jump). */
++static uint32_t swirl_pos;                   /* comet head, in 1/256 LED units */
++static int16_t swirl_heat[STRIP_NUM_PIXELS]; /* per pixel, filtered over time */
++
++/* The tick is 50 ms (20 Hz). One revolution is SWIRL_RING / advance ticks:
++ * speed 1 = 30 units/tick, 1792 / 30 = 59.7 ticks = 2.99 s;
++ * speed 5 = 112 units/tick, 1792 / 112 = 16 ticks = 0.80 s.
++ * advance = 30 + (speed - 1) * 82 / 4 gives 30, 50, 71, 91, 112 for speeds 1..5. */
 +static void zmk_rgb_underglow_effect_fire_swirl(void) {
-+    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
-+        uint32_t position = (uint32_t)i * 256 / STRIP_NUM_PIXELS;
-+        uint8_t phase = (uint8_t)(position + state.animation_step);
-+        int flicker = (int)(sys_rand32_get() % (2 * FIRE_SWIRL_FLICKER + 1)) - FIRE_SWIRL_FLICKER;
-+        int heat = CLAMP(fire_wave(phase) + flicker, 0, 255);
++    uint32_t advance = SWIRL_STEP_SPEED1 + (state.animation_speed - 1) * 82 / 4;
++    swirl_pos = (swirl_pos + advance) % SWIRL_RING;
 +
-+        pixels[i] = hsb_to_rgb(hsb_scale_zero_max(fire_color((uint8_t)heat)));
++    for (int k = 0; k < STRIP_NUM_PIXELS; k++) {
++        /* Distance from the slot back to the head, the short way round, never ahead. */
++        uint32_t behind = (swirl_pos + SWIRL_RING - (uint32_t)k * 256) % SWIRL_RING;
++        uint32_t ahead = (SWIRL_RING - behind) % SWIRL_RING;
++        int target;
++
++        if (behind < SWIRL_TAIL) {
++            target = SWIRL_EMBER + 230 * (SWIRL_TAIL - behind) / SWIRL_TAIL; /* head 255, tail fades to ember */
++        } else if (ahead <= SWIRL_GLOW) {
++            target = SWIRL_EMBER + (SWIRL_GLOW - ahead) * 230 / SWIRL_GLOW; /* glow ahead, ember to 255 */
++        } else {
++            target = SWIRL_EMBER; /* low ember */
++        }
++
++        /* Filter per pixel so the motion never jumps. */
++        int i = swirl_order[k];
++        swirl_heat[i] += (target - swirl_heat[i]) / 3;
++        pixels[i] = hsb_to_rgb(hsb_scale_zero_max(fire_color((uint8_t)swirl_heat[i])));
 +    }
-+
-+    state.animation_step += state.animation_speed;
-+    state.animation_step = state.animation_step % 256;
 +}
 +
  static void zmk_rgb_underglow_tick(struct k_work *work) {
      switch (state.current_effect) {
      case UNDERGLOW_EFFECT_SOLID:
-@@ -189,6 +253,12 @@ static void zmk_rgb_underglow_tick(struct k_work *work) {
+@@ -189,6 +277,12 @@ static void zmk_rgb_underglow_tick(struct k_work *work) {
      case UNDERGLOW_EFFECT_SWIRL:
          zmk_rgb_underglow_effect_swirl();
          break;
