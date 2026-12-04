@@ -75,6 +75,26 @@ void zmkx_layer_color_set(bool on);
 bool zmkx_layer_base_get(uint16_t *hue, uint8_t *sat);
 void zmkx_layer_base_set(uint16_t hue, uint8_t sat);
 
+/* Bluetooth profile indicator (zmkx/bt). One LED of the central shows the colour of the
+ * active BLE profile while the output is BLE and that profile is on. */
+#define ZMKX_BT_PROFILES 5
+#define ZMKX_BT_LEDS 7 /* pixels 0..6 of the left half */
+#define ZMKX_BT_LED_OFF UINT8_MAX
+struct zmkx_bt_style {
+    bool on;
+    uint16_t hue;
+    uint8_t sat;
+};
+
+bool zmkx_bt_style_get(uint8_t profile, struct zmkx_bt_style *out);
+bool zmkx_bt_style_set(uint8_t profile, const struct zmkx_bt_style *style);
+uint8_t zmkx_bt_indicator_led(void);
+bool zmkx_bt_indicator_set(uint8_t led);
+
+/* Central: called by the weak hook on each underglow tick (rgb_underglow.c). */
+struct zmk_led_hsb;
+bool zmkx_underglow_indicator(uint8_t *led, struct zmk_led_hsb *hsb);
+
 /* Layer id of the active profile: the highest active layer that is a profile (id 0 is
  * always one). Also the base of the per-profile colour. */
 uint8_t zmkx_active_profile(void);

@@ -14,6 +14,9 @@
 
 #include <zmk/backlight.h>
 #include <zmk/behavior.h>
+#if IS_ENABLED(CONFIG_ZMK_BLE)
+#include <zmk/ble.h>
+#endif
 #include <zmk/endpoints.h>
 #include <zmk/event_manager.h>
 #include <zmk/keymap.h>
@@ -314,6 +317,36 @@ ZMK_SUBSCRIPTION(zmkx_light, zmk_position_state_changed);
 ZMK_SUBSCRIPTION(zmkx_light, zmk_sensor_event);
 ZMK_SUBSCRIPTION(zmkx_light, zmk_endpoint_changed);
 ZMK_SUBSCRIPTION(zmkx_light, zmk_layer_state_changed);
+
+/* Bluetooth profile indicator. rgb_underglow.c calls this on every tick (50 ms), so a
+ * change of profile or output shows on the next tick. The solid effect ticks too: the
+ * timer runs whenever the lights are on. The brightness is the current underglow one,
+ * never below ZMKX_BT_MIN_BRT. */
+#define ZMKX_BT_MIN_BRT 30
+
+bool zmkx_underglow_indicator(uint8_t *led, struct zmk_led_hsb *hsb) {
+#if ZMKX_HAS_RGB && IS_ENABLED(CONFIG_ZMK_BLE)
+    uint8_t pixel = zmkx_bt_indicator_led();
+    if (pixel == ZMKX_BT_LED_OFF || zmk_endpoints_selected().transport != ZMK_TRANSPORT_BLE) {
+        return false;
+    }
+    int profile = zmk_ble_active_profile_index();
+    struct zmkx_bt_style style = {0};
+    if (profile < 0 || !zmkx_bt_style_get((uint8_t)profile, &style) || !style.on) {
+        return false;
+    }
+    struct zmk_led_hsb cur = zmk_rgb_underglow_calc_hue(0);
+    *led = pixel;
+    hsb->h = style.hue;
+    hsb->s = style.sat;
+    hsb->b = cur.b < ZMKX_BT_MIN_BRT ? ZMKX_BT_MIN_BRT : cur.b;
+    return true;
+#else
+    ARG_UNUSED(led);
+    ARG_UNUSED(hsb);
+    return false;
+#endif
+}
 
 void zmkx_light_rgb(bool on) {
 #if ZMKX_HAS_RGB

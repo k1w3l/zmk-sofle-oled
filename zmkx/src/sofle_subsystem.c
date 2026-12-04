@@ -114,6 +114,16 @@ static void zmkx_fill_state(zmk_sofle_State *state) {
         out->hue = style->hue;
         out->sat = style->sat;
     }
+    for (uint8_t profile = 0; profile < ZMKX_BT_PROFILES; profile++) {
+        struct zmkx_bt_style bt_style = {0};
+        zmkx_bt_style_get(profile, &bt_style);
+        zmk_sofle_BtStyle *out = &state->bt_styles[state->bt_styles_count++];
+        out->profile = profile;
+        out->on = bt_style.on;
+        out->hue = bt_style.hue;
+        out->sat = bt_style.sat;
+    }
+    state->bt_indicator_led = zmkx_bt_indicator_led();
 
     /* One entry per keymap layer and sensor, within the layers zmkX stores and the
      * room the State message has (encoders max_count in proto/sofle.options). */
@@ -277,6 +287,32 @@ zmk_studio_Response sofle_get_active_profile(const zmk_studio_Request *req) {
     return SOFLE_RESPONSE(sofle_get_active_profile, (uint32_t)zmkx_active_profile());
 }
 
+/* The indicator colour of a Bluetooth profile. Checked on the wide fields before the
+ * narrow store types. */
+zmk_studio_Response sofle_set_bt_style(const zmk_studio_Request *req) {
+    const zmk_sofle_BtStyle *in = &req->subsystem.sofle.request_type.sofle_set_bt_style;
+    if (in->profile >= ZMKX_BT_PROFILES || in->hue > 359 || in->sat > 100) {
+        return SOFLE_RESPONSE(sofle_set_bt_style, false);
+    }
+    struct zmkx_bt_style style = {
+        .on = in->on,
+        .hue = in->hue,
+        .sat = in->sat,
+    };
+    bool ok = zmkx_bt_style_set((uint8_t)in->profile, &style);
+    return SOFLE_RESPONSE(sofle_set_bt_style, ok);
+}
+
+/* LED of the Bluetooth indicator (0..6), or 255 for off. */
+zmk_studio_Response sofle_set_bt_indicator(const zmk_studio_Request *req) {
+    uint32_t led = req->subsystem.sofle.request_type.sofle_set_bt_indicator;
+    if (led > UINT8_MAX) {
+        return SOFLE_RESPONSE(sofle_set_bt_indicator, false);
+    }
+    bool ok = zmkx_bt_indicator_set((uint8_t)led);
+    return SOFLE_RESPONSE(sofle_set_bt_indicator, ok);
+}
+
 zmk_studio_Response sofle_ble(const zmk_studio_Request *req) {
     const zmk_sofle_BleActionRequest *action = &req->subsystem.sofle.request_type.sofle_ble;
 #if IS_ENABLED(CONFIG_ZMK_BLE)
@@ -374,6 +410,8 @@ ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_soft_off, ZMK_STUDIO_RPC_HANDLER_SECURED)
 ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_set_layer_style, ZMK_STUDIO_RPC_HANDLER_SECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_activate_profile, ZMK_STUDIO_RPC_HANDLER_SECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_get_active_profile, ZMK_STUDIO_RPC_HANDLER_UNSECURED);
+ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_set_bt_style, ZMK_STUDIO_RPC_HANDLER_SECURED);
+ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_set_bt_indicator, ZMK_STUDIO_RPC_HANDLER_SECURED);
 
 static int zmkx_settings_reset(void) {
     zmkx_reset();

@@ -14,6 +14,8 @@ message Request {
     SetLayerStyleRequest sofle_set_layer_style = 8;
     uint32 sofle_activate_profile = 9;   // layer id
     bool sofle_get_active_profile = 10;
+    BtStyle sofle_set_bt_style = 11;
+    uint32 sofle_set_bt_indicator = 12;  // led 0..6, 255 = off
   }
 }
 
@@ -29,6 +31,8 @@ message Response {
     bool sofle_set_layer_style = 8;
     bool sofle_activate_profile = 9;
     uint32 sofle_get_active_profile = 10;
+    bool sofle_set_bt_style = 11;
+    bool sofle_set_bt_indicator = 12;
   }
 }
 
@@ -83,6 +87,13 @@ message LayerStyle {
 
 message SetLayerStyleRequest {
   LayerStyle style = 1;
+}
+
+message BtStyle {
+  uint32 profile = 1;       // BLE profile index, 0..4
+  bool on = 2;              // the indicator lights while this profile is active
+  uint32 hue = 3;           // 0..359
+  uint32 sat = 4;           // 0..100
 }
 
 message SetLightingRequest {
@@ -140,4 +151,6 @@ message State {
   repeated LayerStyle layer_styles = 11;
   uint32 layers_max = 12;   // ZMK_KEYMAP_LAYERS_LEN
   uint32 active_profile = 13; // layer id of the active profile (0 = Default)
+  repeated BtStyle bt_styles = 14;
+  uint32 bt_indicator_led = 15; // pixel 0..6 of the Bluetooth indicator, 255 = off
 }

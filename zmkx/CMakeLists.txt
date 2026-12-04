@@ -19,9 +19,17 @@ if(CONFIG_ZMKX)
   # outside CONFIG_ZMK_STUDIO_RPC so both halves get them (the fire effect is in
   # rgb_underglow.c, which the right half also builds).
   get_filename_component(_zmk_root "${APPLICATION_SOURCE_DIR}/.." ABSOLUTE)
+  # zmk-nice-oled is the nice_oled module (module.yml name "nice!oled", so Zephyr sets
+  # ZEPHYR_NICE_OLED_MODULE_DIR). Its patches sit in patches/nice_oled/.
+  if(DEFINED ZEPHYR_NICE_OLED_MODULE_DIR)
+    set(_zmkx_nice_oled "${ZEPHYR_NICE_OLED_MODULE_DIR}")
+  else()
+    get_filename_component(_zmkx_nice_oled "${_zmk_root}/../zmk-nice-oled" ABSOLUTE)
+  endif()
   execute_process(
     COMMAND python3 ${CMAKE_CURRENT_LIST_DIR}/apply_zmk_patches.py
             --zmk ${_zmk_root}
+            --nice-oled ${_zmkx_nice_oled}
             --patches ${CMAKE_CURRENT_LIST_DIR}/patches
     RESULT_VARIABLE _zmkx_zmk_patch
   )

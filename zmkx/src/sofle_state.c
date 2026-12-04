@@ -83,6 +83,19 @@ struct zmkx_layers_persisted {
 static struct zmkx_layers_persisted layers;
 static struct k_work_delayable layers_save_work;
 
+/* Bluetooth profile indicator, in its own key (zmkx/bt), so the layer and store blobs
+ * never change because of it. */
+#define ZMKX_BT_VERSION 1
+
+struct zmkx_bt_persisted {
+    uint32_t version;
+    uint8_t indicator_led; /* ZMKX_BT_LED_OFF or 0..ZMKX_BT_LEDS-1 */
+    struct zmkx_bt_style styles[ZMKX_BT_PROFILES];
+};
+
+static struct zmkx_bt_persisted bt;
+static struct k_work_delayable bt_save_work;
+
 /* Battery filter, one per side. The first reading after wake can read high while
  * the cells recover, so a rise is shown only once it has held for a while. Drops
  * are always shown. */
@@ -90,7 +103,7 @@ static struct k_work_delayable layers_save_work;
 #define ZMKX_BAT_RISE_HOLD_MS (5 * 60 * 1000)
 
 struct zmkx_bat {
-    uint8_t shown; /* UINT8_MAX until the first reading */
+    uint8_t shown; /* UINT8_MAX or 0 until the first reading: the next one is taken at once */
     uint8_t samples;
     int64_t since;
 };
@@ -125,6 +138,18 @@ static void zmkx_layers_save(void) {
     k_work_reschedule(&layers_save_work, K_MSEC(CONFIG_ZMK_SETTINGS_SAVE_DEBOUNCE));
 }
 
+static void zmkx_bt_save_work(struct k_work *work) {
+    ARG_UNUSED(work);
+    int ret = settings_save_one("zmkx/bt", &bt, sizeof(bt));
+    if (ret) {
+        LOG_WRN("bluetooth indicator save failed: %d", ret);
+    }
+}
+
+static void zmkx_bt_save(void) {
+    k_work_reschedule(&bt_save_work, K_MSEC(CONFIG_ZMK_SETTINGS_SAVE_DEBOUNCE));
+}
+
 static void zmkx_idle_defaults(void) {
     store.keep_on = false;
     store.timeout_usb_s = ZMKX_DEFAULT_TIMEOUT_USB_S;
@@ -153,6 +178,13 @@ static int zmkx_settings_set(const char *name, size_t len, settings_read_cb read
         }
         return 0;
     }
+    if (settings_name_steq(name, "bt", &next) && !next) {
+        if (len == sizeof(bt)) {
+            int ret = read_cb(cb_arg, &bt, sizeof(bt));
+            return ret < 0 ? ret : 0;
+        }
+        return 0;
+    }
     if (!settings_name_steq(name, "store", &next) || next) {
         return -ENOENT;
     }
@@ -178,6 +210,11 @@ static int zmkx_settings_commit(void) {
         memset(&layers, 0, sizeof(layers));
         layers.version = ZMKX_LAYERS_VERSION;
     }
+    if (bt.version != ZMKX_BT_VERSION) {
+        memset(&bt, 0, sizeof(bt));
+        bt.version = ZMKX_BT_VERSION;
+        bt.indicator_led = ZMKX_BT_LED_OFF;
+    }
     if (layers.count > ZMKX_LAYER_STYLES) {
         layers.count = ZMKX_LAYER_STYLES;
     }
@@ -195,6 +232,11 @@ void zmkx_reset(void) {
     memset(&layers, 0, sizeof(layers));
     layers.version = ZMKX_LAYERS_VERSION;
     settings_delete("zmkx/ls");
+
+    memset(&bt, 0, sizeof(bt));
+    bt.version = ZMKX_BT_VERSION;
+    bt.indicator_led = ZMKX_BT_LED_OFF;
+    settings_delete("zmkx/bt");
 }
 
 bool zmkx_layer_style_find(uint8_t layer_id, struct zmkx_layer_style *out) {
@@ -260,8 +302,36 @@ void zmkx_layer_base_set(uint16_t hue, uint8_t sat) {
     zmkx_layers_save();
 }
 
+bool zmkx_bt_style_get(uint8_t profile, struct zmkx_bt_style *out) {
+    if (profile >= ZMKX_BT_PROFILES || !out) {
+        return false;
+    }
+    *out = bt.styles[profile];
+    return true;
+}
+
+bool zmkx_bt_style_set(uint8_t profile, const struct zmkx_bt_style *style) {
+    if (profile >= ZMKX_BT_PROFILES || !style || style->hue > 359 || style->sat > 100) {
+        return false;
+    }
+    bt.styles[profile] = *style;
+    zmkx_bt_save();
+    return true;
+}
+
+uint8_t zmkx_bt_indicator_led(void) { return bt.indicator_led; }
+
+bool zmkx_bt_indicator_set(uint8_t led) {
+    if (led != ZMKX_BT_LED_OFF && led >= ZMKX_BT_LEDS) {
+        return false;
+    }
+    bt.indicator_led = led;
+    zmkx_bt_save();
+    return true;
+}
+
 static void zmkx_bat_note(struct zmkx_bat *bat, uint8_t soc) {
-    if (bat->shown == UINT8_MAX || soc <= bat->shown) {
+    if (bat->shown == UINT8_MAX || bat->shown == 0 || soc <= bat->shown) {
         bat->shown = soc;
         bat->samples = 0;
         return;
@@ -471,12 +541,16 @@ void zmkx_oled_apply(uint8_t side, uint8_t mode) {
 static int zmkx_init(void) {
     k_work_init_delayable(&player.work, zmkx_macro_work);
     k_work_init_delayable(&layers_save_work, zmkx_layers_save_work);
+    k_work_init_delayable(&bt_save_work, zmkx_bt_save_work);
 #if IS_ENABLED(CONFIG_ZMK_BATTERY)
+    /* 0 means no reading yet: noting it would show 0% until the real one arrives. */
     uint8_t soc = zmk_battery_state_of_charge();
-    if (zmkx_is_left()) {
-        zmkx_battery_note_local(soc);
-    } else {
-        zmkx_battery_note_peripheral(soc);
+    if (soc > 0) {
+        if (zmkx_is_left()) {
+            zmkx_battery_note_local(soc);
+        } else {
+            zmkx_battery_note_peripheral(soc);
+        }
     }
 #endif
     return 0;

@@ -1,5 +1,5 @@
 diff --git i/app/src/rgb_underglow.c w/app/src/rgb_underglow.c
-index 3453fb44..1b9b9d2f 100644
+index 3453fb44..2628d30b 100644
 --- i/app/src/rgb_underglow.c
 +++ w/app/src/rgb_underglow.c
 @@ -8,6 +8,8 @@
@@ -20,7 +20,7 @@ index 3453fb44..1b9b9d2f 100644
      UNDERGLOW_EFFECT_NUMBER // Used to track number of underglow effects
  };
  
-@@ -175,6 +179,90 @@ static void zmk_rgb_underglow_effect_swirl(void) {
+@@ -175,6 +179,99 @@ static void zmk_rgb_underglow_effect_swirl(void) {
      state.animation_step = state.animation_step % HUE_MAX;
  }
  
@@ -108,10 +108,19 @@ index 3453fb44..1b9b9d2f 100644
 +    }
 +}
 +
++/* zmkX hook: the Sofle module overrides this on the central to light one LED as a
++ * Bluetooth profile indicator. Return true and fill led (pixel index) and hsb to
++ * draw it on this tick. The default draws nothing. */
++__weak bool zmkx_underglow_indicator(uint8_t *led, struct zmk_led_hsb *hsb) {
++    ARG_UNUSED(led);
++    ARG_UNUSED(hsb);
++    return false;
++}
++
  static void zmk_rgb_underglow_tick(struct k_work *work) {
      switch (state.current_effect) {
      case UNDERGLOW_EFFECT_SOLID:
-@@ -189,6 +277,12 @@ static void zmk_rgb_underglow_tick(struct k_work *work) {
+@@ -189,6 +286,19 @@ static void zmk_rgb_underglow_tick(struct k_work *work) {
      case UNDERGLOW_EFFECT_SWIRL:
          zmk_rgb_underglow_effect_swirl();
          break;
@@ -121,6 +130,13 @@ index 3453fb44..1b9b9d2f 100644
 +    case UNDERGLOW_EFFECT_FIRE_SWIRL:
 +        zmk_rgb_underglow_effect_fire_swirl();
 +        break;
++    }
++
++    uint8_t indicator_led = 0;
++    struct zmk_led_hsb indicator_hsb = {0};
++    if (zmkx_underglow_indicator(&indicator_led, &indicator_hsb) &&
++        indicator_led < STRIP_NUM_PIXELS) {
++        pixels[indicator_led] = hsb_to_rgb(hsb_scale_zero_max(indicator_hsb));
      }
  
      int err = led_strip_update_rgb(led_strip, pixels, STRIP_NUM_PIXELS);

@@ -49,7 +49,7 @@ WEST="${WEST:-west}"
 
 # Correções no zmk (zmkx/patches/*.patch). Idempotente: patch já aplicado é
 # pulado. O CMake do zmkx aplica o mesmo no configure; isto deixa explícito.
-python3 "$REPO/zmkx/apply_zmk_patches.py" --zmk "$REPO/zmk" --patches "$REPO/zmkx/patches"
+python3 "$REPO/zmkx/apply_zmk_patches.py" --zmk "$REPO/zmk" --nice-oled "$REPO/zmk-nice-oled" --patches "$REPO/zmkx/patches"
 
 publish() {
   local side="$1"
