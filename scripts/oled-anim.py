@@ -10,8 +10,9 @@ Uso:
 
 Escreve:
   zmkx/oled_anims/<id>/<id>.c  e  <id>.h   (dentro deste repositório de firmware)
-  ~/git/zmkx/assets/oled/<id>/preview.gif  (+ preview.png, primeiro frame)
-  ~/git/zmkx/assets/oled/index.json        (entrada com "custom": true, mode null)
+  <DIR>/<id>/preview.gif  (+ preview.png, primeiro frame)
+  <DIR>/index.json        (entrada com "custom": true, mode null)
+  DIR: cada --assets (repetível); sem a opção, ~/git/zmkx/assets/oled.
 
 NÃO liga a animação ao build: ver scripts/oled_anim_README.md (passo de ligação).
 Saída: uma linha JSON, {"ok": true, "id": ...} ou {"ok": false, "error": ...}.
@@ -515,6 +516,19 @@ def load_frames(path):
     raise ValueError("formato não suportado: use .gif, .png ou um diretório de .png")
 
 
+def assets_dirs(opts):
+    """Diretórios de assets (preview + index.json), sem repetir o mesmo caminho real.
+
+    Sem --assets vale o caminho antigo (ASSETS_OLED).
+    """
+    out = []
+    for d in opts or [ASSETS_OLED]:
+        real = os.path.realpath(os.path.expanduser(d))
+        if real not in out:
+            out.append(real)
+    return out
+
+
 def run(args):
     fps = args.fps
     if not (1 <= fps <= MAX_FPS):
@@ -547,31 +561,33 @@ def run(args):
     with open(os.path.join(out_dir, f"{aid}.h"), "w", encoding="utf-8") as f:
         f.write(h_source(aid, len(frames_bytes), fps))
 
-    # preview: branco = aceso, quase preto = apagado
-    prev_dir = os.path.join(ASSETS_OLED, aid)
-    os.makedirs(prev_dir, exist_ok=True)
+    # preview: branco = aceso, quase preto = apagado. Uma escrita por diretório de assets.
     scaled = [scale_nn(m, DISP_W, DISP_H, PREVIEW_SCALE) for m in lits]
     W, H = DISP_W * PREVIEW_SCALE, DISP_H * PREVIEW_SCALE
-    gif_write(os.path.join(prev_dir, "preview.gif"), W, H, scaled,
-              [(16, 16, 16), (255, 255, 255)], max(1, round(100 / fps)))
     first = bytes(255 if v else 16 for v in scaled[0])
-    png_write_gray(os.path.join(prev_dir, "preview.png"), W, H, first)
-
-    update_index(os.path.join(ASSETS_OLED, "index.json"), {
-        "id": aid,
-        "name": args.name,
-        "width": DISP_W,
-        "height": DISP_H,
-        "frames": len(frames_bytes),
-        "fps": fps,
-        "preview": f"{aid}/preview.gif",
-        "framesDir": None,
-        "mode": None,
-        "custom": True,
-    })
+    previews = []
+    for assets in assets_dirs(getattr(args, "assets", None)):
+        prev_dir = os.path.join(assets, aid)
+        os.makedirs(prev_dir, exist_ok=True)
+        gif_write(os.path.join(prev_dir, "preview.gif"), W, H, scaled,
+                  [(16, 16, 16), (255, 255, 255)], max(1, round(100 / fps)))
+        png_write_gray(os.path.join(prev_dir, "preview.png"), W, H, first)
+        update_index(os.path.join(assets, "index.json"), {
+            "id": aid,
+            "name": args.name,
+            "width": DISP_W,
+            "height": DISP_H,
+            "frames": len(frames_bytes),
+            "fps": fps,
+            "preview": f"{aid}/preview.gif",
+            "framesDir": None,
+            "mode": None,
+            "custom": True,
+        })
+        previews.append(os.path.join(prev_dir, "preview.gif"))
     return {"ok": True, "id": aid, "frames": len(frames_bytes), "fps": fps,
             "source": os.path.join(out_dir, f"{aid}.c"),
-            "preview": os.path.join(prev_dir, "preview.gif")}
+            "preview": previews[0], "previews": previews}
 
 
 class _Parser(argparse.ArgumentParser):
@@ -587,6 +603,9 @@ def main(argv=None):
     p.add_argument("--max-frames", type=int, default=MAX_FRAMES_DEFAULT,
                    help=f"limite de frames (omissão {MAX_FRAMES_DEFAULT})")
     p.add_argument("--dither", action="store_true", help="Floyd-Steinberg em vez de limiar")
+    p.add_argument("--assets", action="append", metavar="DIR",
+                   help="diretório de assets (prévia + index.json); pode repetir-se. "
+                        "Omissão: ~/git/zmkx/assets/oled")
     try:
         args = p.parse_args(argv)
         result = run(args)

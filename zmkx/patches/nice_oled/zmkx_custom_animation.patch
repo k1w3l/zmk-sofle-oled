@@ -1,0 +1,75 @@
+diff --git i/boards/shields/nice_oled/Kconfig.defconfig w/boards/shields/nice_oled/Kconfig.defconfig
+index c73b372..09f5000 100644
+--- i/boards/shields/nice_oled/Kconfig.defconfig
++++ w/boards/shields/nice_oled/Kconfig.defconfig
+@@ -133,7 +133,7 @@ config NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_GEM
+ 
+ config NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_CAT
+     bool "Enable cat animation on peripheral"
+-    default y
++    default y if !NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_ZMKX
+ 
+ config NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_HEAD
+     bool "Enable head animation on peripheral"
+@@ -147,6 +147,10 @@ config NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_SPACEMAN
+     bool "Enable spaceman animation on peripheral"
+     default n
+ 
++config NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_ZMKX
++    bool "Animação importada pelo zmkX"
++    default n
++
+ config NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_MS
+     int "Animation length in milliseconds"
+     default 10000 if NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_POKEMON
+@@ -154,6 +158,8 @@ config NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_MS
+     default 4800 if NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_SPACEMAN
+     default 960 if NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_GEM
+     default 960 if NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_CAT
++    # Com ZMKX a duração vem de zmkx_oled_custom_ms; este valor só evita um símbolo vazio.
++    default 1000 if NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_ZMKX
+ endif # NICE_OLED_WIDGET_ANIMATION_PERIPHERAL
+ 
+ if NICE_OLED_WIDGET_STATIC_IMAGE_PERIPHERAL
+diff --git i/boards/shields/nice_oled/widgets/animation.c w/boards/shields/nice_oled/widgets/animation.c
+index 012d362..caffcf7 100644
+--- i/boards/shields/nice_oled/widgets/animation.c
++++ w/boards/shields/nice_oled/widgets/animation.c
+@@ -27,7 +27,13 @@ const lv_img_dsc_t *crystal_imgs[] = {
+ };
+ 
+ #if IS_ENABLED(CONFIG_NICE_OLED_WIDGET_ANIMATION_PERIPHERAL)
+-#if IS_ENABLED(CONFIG_NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_HEAD)
++#if IS_ENABLED(CONFIG_NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_ZMKX)
++// Animação importada pelo zmkX: o CMake do módulo zmkx gera estes três símbolos.
++extern const lv_img_dsc_t **zmkx_oled_custom_imgs;
++extern const uint16_t zmkx_oled_custom_frames;
++extern const uint32_t zmkx_oled_custom_ms;
++
++#elif IS_ENABLED(CONFIG_NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_HEAD)
+ 
+ LV_IMG_DECLARE(head_00);
+ LV_IMG_DECLARE(head_01);
+@@ -178,7 +184,9 @@ void draw_animation(lv_obj_t *canvas, struct zmk_widget_screen *widget) {
+ #if IS_ENABLED(CONFIG_NICE_OLED_WIDGET_ANIMATION_PERIPHERAL)
+     lv_obj_center(art);
+ 
+-#if IS_ENABLED(CONFIG_NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_HEAD)
++#if IS_ENABLED(CONFIG_NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_ZMKX)
++    lv_animimg_set_src(art, (const void **)zmkx_oled_custom_imgs, (uint8_t)zmkx_oled_custom_frames);
++#elif IS_ENABLED(CONFIG_NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_HEAD)
+     lv_animimg_set_src(art, (const void **)head_imgs, 16);
+ #elif IS_ENABLED(CONFIG_NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_CAT)
+     lv_animimg_set_src(art, (const void **)cat_imgs, 8);
+@@ -189,7 +197,11 @@ void draw_animation(lv_obj_t *canvas, struct zmk_widget_screen *widget) {
+ #else
+     lv_animimg_set_src(art, (const void **)crystal_imgs, 16);
+ #endif
++#if IS_ENABLED(CONFIG_NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_ZMKX)
++    lv_animimg_set_duration(art, zmkx_oled_custom_ms);
++#else
+     lv_animimg_set_duration(art, CONFIG_NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_MS);
++#endif
+     lv_animimg_set_repeat_count(art, LV_ANIM_REPEAT_INFINITE);
+     lv_animimg_start(art);
+ 

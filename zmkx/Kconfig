@@ -6,3 +6,12 @@ config ZMKX
 	  Battery, encoder, lighting, BLE, macros and OLED controls on top of
 	  ZMK Studio. The RPC subsystem is only built into the half that has
 	  Studio; the behaviors exist on both halves.
+
+config ZMKX_OLED_ANIM
+	string "Animação do OLED importada (pasta em zmkx/oled_anims/)"
+	default ""
+	help
+	  Id de uma animação gerada por scripts/oled-anim.py (ex.: gengar), com
+	  zmkx/oled_anims/<id>/<id>.c e .h. Vazio: animação original do nice_oled.
+	  Só é desenhada quando NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_ZMKX está
+	  ligado (o periférico, a metade direita).

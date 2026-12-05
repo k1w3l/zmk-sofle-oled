@@ -15,6 +15,36 @@ if(CONFIG_ZMKX)
     src/sofle_light.c
   )
 
+  # Animação importada (zmkx/oled_anims/<id>/). O nice_oled a desenha com
+  # NICE_OLED_WIDGET_ANIMATION_PERIPHERAL_ZMKX (widgets/animation.c), que lê três
+  # símbolos. Este bloco define-os. O .c inclui lvgl.h: compila nesta biblioteca.
+  if(NOT "${CONFIG_ZMKX_OLED_ANIM}" STREQUAL "")
+    string(TOLOWER "${CONFIG_ZMKX_OLED_ANIM}" _zmkx_anim_id)
+    if(NOT _zmkx_anim_id MATCHES "^[a-z0-9_]+$")
+      message(FATAL_ERROR "zmkX: CONFIG_ZMKX_OLED_ANIM='${CONFIG_ZMKX_OLED_ANIM}' tem de ser só [a-z0-9_]")
+    endif()
+    set(_zmkx_anim_dir "${CMAKE_CURRENT_LIST_DIR}/oled_anims/${_zmkx_anim_id}")
+    if(NOT EXISTS "${_zmkx_anim_dir}/${_zmkx_anim_id}.c" OR NOT EXISTS "${_zmkx_anim_dir}/${_zmkx_anim_id}.h")
+      message(FATAL_ERROR "zmkX: animação '${_zmkx_anim_id}' não existe em ${_zmkx_anim_dir}/ (importe com scripts/oled-anim.py ou corrija CONFIG_ZMKX_OLED_ANIM)")
+    endif()
+    string(TOUPPER "${_zmkx_anim_id}" _zmkx_anim_up)
+    file(STRINGS "${_zmkx_anim_dir}/${_zmkx_anim_id}.h" _zmkx_anim_fps_line REGEX "ZMKX_OLED_${_zmkx_anim_up}_FPS")
+    if("${_zmkx_anim_fps_line}" STREQUAL "")
+      message(FATAL_ERROR "zmkX: ${_zmkx_anim_id}.h não define ZMKX_OLED_${_zmkx_anim_up}_FPS")
+    endif()
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/zmkx_oled_custom.c" CONTENT "/* Gerado pelo CMake do zmkX (CONFIG_ZMKX_OLED_ANIM=@_zmkx_anim_id@). Não editar. */
+#include <stdint.h>
+#include \"@_zmkx_anim_dir@/@_zmkx_anim_id@.h\"
+
+const lv_img_dsc_t **zmkx_oled_custom_imgs = zmkx_oled_@_zmkx_anim_id@_imgs;
+const uint16_t zmkx_oled_custom_frames = ZMKX_OLED_@_zmkx_anim_up@_FRAMES;
+/* ms = frames * 1000 / fps, fps do .h */
+const uint32_t zmkx_oled_custom_ms = (uint32_t)ZMKX_OLED_@_zmkx_anim_up@_FRAMES * 1000U / ZMKX_OLED_@_zmkx_anim_up@_FPS;
+")
+    zephyr_library_sources("${_zmkx_anim_dir}/${_zmkx_anim_id}.c")
+    zephyr_library_sources("${CMAKE_CURRENT_BINARY_DIR}/zmkx_oled_custom.c")
+  endif()
+
   # Idempotent fixes to zmk (zmkx/patches/*.patch). Runs on every configure, and
   # outside CONFIG_ZMK_STUDIO_RPC so both halves get them (the fire effect is in
   # rgb_underglow.c, which the right half also builds).
