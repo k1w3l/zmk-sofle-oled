@@ -67,7 +67,7 @@ publish() {
 build_left() {
   "$WEST" build "${PFLAG[@]}" -s zmk/app -d build/left -b eyelash_nano -S studio-rpc-usb-uart -- \
     -DSHIELD="eyelash_sofle_left nice_oled" -DZMK_CONFIG="$PWD/config" -DZMK_EXTRA_MODULES="$PWD" \
-    -DCONFIG_ZMK_STUDIO=y -DCONFIG_ZMK_STUDIO_LOCKING=n
+    -DCONFIG_ZMK_STUDIO=y -DCONFIG_ZMK_STUDIO_LOCKING=n ${ZMKX_EXTRA_CMAKE:-}
   publish left
 }
 

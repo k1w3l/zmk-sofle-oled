@@ -1,0 +1,62 @@
+diff --git i/app/src/studio/gatt_rpc_transport.c w/app/src/studio/gatt_rpc_transport.c
+index 46154077..10e88a68 100644
+--- i/app/src/studio/gatt_rpc_transport.c
++++ w/app/src/studio/gatt_rpc_transport.c
+@@ -144,6 +144,16 @@ static void notif_rpc_tx_cb(struct k_work *work) {
+         return;
+     }
+ 
++    /* Host not listening to Studio over BLE (the usual case after a USB<->BLE switch):
++     * indicate fails with -EINVAL for every chunk. Drop the queued bytes at once instead
++     * of retrying with sleeps on the system work queue, which stalls the keyboard. */
++    if (!bt_gatt_is_subscribed(conn, rpc_indicate_params.attr, BT_GATT_CCC_INDICATE)) {
++        LOG_WRN("Studio host not subscribed over BLE, dropping queued data");
++        ring_buf_reset(tx_buf);
++        bt_conn_unref(conn);
++        return;
++    }
++
+     uint16_t notify_size = get_notify_size_for_conn(conn);
+     uint8_t notify_bytes[notify_size];
+ 
+@@ -162,16 +172,27 @@ static void notif_rpc_tx_cb(struct k_work *work) {
+         rpc_indicate_params.data = notify_bytes;
+         rpc_indicate_params.len = added;
+ 
+-        int notify_attempts = 5;
+-        do {
++        /* Bounded: this runs on the system work queue, which also handles key events.
++         * Retry briefly only on buffer pressure; on anything else drop what is queued. */
++        bool sent = false;
++        for (int attempt = 0; attempt < 3; attempt++) {
+             int err = bt_gatt_indicate(conn, &rpc_indicate_params);
+             if (err >= 0) {
++                sent = true;
+                 break;
+             }
+ 
+             LOG_WRN("Failed to notify the response %d", err);
+-            k_sleep(K_MSEC(200));
+-        } while (notify_attempts-- > 0);
++            if (err != -ENOMEM && err != -EAGAIN) {
++                break;
++            }
++            k_sleep(K_MSEC(20));
++        }
++
++        if (!sent) {
++            ring_buf_reset(tx_buf);
++            break;
++        }
+     }
+ 
+     bt_conn_unref(conn);
+@@ -199,7 +220,7 @@ static void gatt_tx_notify(struct ring_buf *tx_buf, size_t added, bool msg_done,
+ static struct gatt_write_state tx_state = {};
+ 
+ static void *gatt_tx_user_data(void) {
+-    memset(&tx_state, sizeof(tx_state), 0);
++    memset(&tx_state, 0, sizeof(tx_state));
+ 
+     return &tx_state;
+ }

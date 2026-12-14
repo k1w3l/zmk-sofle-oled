@@ -1,0 +1,20 @@
+--- i/app/src/studio/uart_rpc_transport.c
++++ w/app/src/studio/uart_rpc_transport.c
+@@ -71,6 +71,17 @@
+ 
+ static int start_rx() {
+ #if IS_ENABLED(CONFIG_UART_INTERRUPT_DRIVEN)
++    /*
++     * While BLE was the output, the host kept writing requests to this port and nobody read
++     * them. Drop that backlog and any half-sent reply instead of replaying it all at once:
++     * the stale burst overflowed the RX ring and froze the keyboard on the switch back to USB.
++     * Runs under the RPC transport mutex, so the RPC thread is not writing the TX ring.
++     */
++    uint8_t stale[32];
++    while (uart_fifo_read(uart_dev, stale, sizeof(stale)) > 0) {
++    }
++    ring_buf_reset(zmk_rpc_get_rx_buf());
++    ring_buf_reset(zmk_rpc_get_tx_buf());
+     uart_irq_rx_enable(uart_dev);
+ #else
+     k_thread_resume(uart_transport_read_thread);
