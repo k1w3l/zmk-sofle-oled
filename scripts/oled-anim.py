@@ -2,7 +2,10 @@
 """Importa uma animação (GIF ou diretório de PNG) para o OLED do Sofle.
 
 Converte para o formato que o zmk-nice-oled usa (LVGL 1 bpp, LV_IMG_CF_INDEXED_1BIT),
-128x32 (SSD1306 do Eyelash Sofle, ver boards/shields/eyelash_sofle/eyelash_sofle.dtsi).
+na área útil do widget periférico de 68x68 px (letterbox: a imagem é ajustada dentro
+de 68x68 sem cortar, e o resto fica apagado). O painel SSD1306 do Eyelash Sofle é
+128x32 (ver boards/shields/eyelash_sofle/eyelash_sofle.dtsi); a animação é
+centrada nessa área de 68x68.
 
 Uso:
   oled-anim.py --input <ficheiro.gif | diretório com .png> --name "<nome>" --fps <n>
@@ -27,8 +30,8 @@ import struct
 import sys
 import zlib
 
-DISP_W, DISP_H = 128, 32
-MAX_FRAMES_DEFAULT = 64   # 64 x 520 bytes = ~33 KB de flash
+DISP_W, DISP_H = 68, 68   # área útil do widget periférico (nice_oled)
+MAX_FRAMES_DEFAULT = 64   # 64 x 620 bytes (8 paleta + 9*68 bitmap) = ~39 KB de flash
 MAX_FPS = 30
 PREVIEW_SCALE = 3
 
@@ -352,7 +355,7 @@ def gif_read(path):
 # ---------------------------------------------------------------- imagem -> 1 bpp
 
 def fit_gray(rgba, w, h):
-    """Letterbox 128x32 (nearest). Fundo preto. Devolve lista de luminância 0..255."""
+    """Letterbox DISP_W x DISP_H (nearest). Fundo preto. Devolve lista de luminância 0..255."""
     gray = [0.0] * (DISP_W * DISP_H)
     scale = min(DISP_W / w, DISP_H / h)
     nw = max(1, min(DISP_W, round(w * scale)))
