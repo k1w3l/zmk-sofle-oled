@@ -16,6 +16,7 @@ message Request {
     bool sofle_get_active_profile = 10;
     BtStyle sofle_set_bt_style = 11;
     uint32 sofle_set_bt_indicator = 12;  // led 0..6, 255 = off
+    SetTapDanceRequest sofle_set_tapdance = 13;
   }
 }
 
@@ -33,6 +34,7 @@ message Response {
     uint32 sofle_get_active_profile = 10;
     bool sofle_set_bt_style = 11;
     bool sofle_set_bt_indicator = 12;
+    bool sofle_set_tapdance = 13;
   }
 }
 
@@ -127,6 +129,22 @@ message SetMacroRequest {
   MacroSlot macro = 1;
 }
 
+message TapAction {
+  sint32 behavior_id = 1;
+  uint32 param1 = 2;
+  uint32 param2 = 3;
+}
+
+message TapDanceSlot {
+  uint32 index = 1;
+  uint32 term_ms = 2;
+  repeated TapAction taps = 3;
+}
+
+message SetTapDanceRequest {
+  TapDanceSlot slot = 1;
+}
+
 message SetOledRequest {
   uint32 side = 1;
   uint32 mode = 2;
@@ -153,4 +171,5 @@ message State {
   uint32 active_profile = 13; // layer id of the active profile (0 = Default)
   repeated BtStyle bt_styles = 14;
   uint32 bt_indicator_led = 15; // pixel 0..6 of the Bluetooth indicator, 255 = off
+  repeated TapDanceSlot tapdances = 16; // FT_CALLBACK; only slots with at least one action
 }

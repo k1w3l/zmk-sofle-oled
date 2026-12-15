@@ -47,6 +47,23 @@ void zmkx_macro_set(uint8_t index, const struct zmkx_step *steps, uint8_t count)
 const struct zmkx_macro_view *zmkx_macro_get(uint8_t index);
 void zmkx_macro_start(uint32_t slot);
 
+/* Tap dance (zmkx/td). A slot holds up to 4 actions; taps[n - 1] runs after n taps. */
+#define ZMKX_TAPDANCE_SLOTS 8
+#define ZMKX_TAPDANCE_TAPS 4
+struct zmkx_tapdance_view {
+    uint16_t term_ms;
+    uint8_t count;
+    struct zmkx_bind taps[ZMKX_TAPDANCE_TAPS];
+};
+
+/* get: false when the slot does not exist. set: count 0 clears the slot; term_ms 0
+ * keeps 200 ms, anything else is clamped to 50..1000 by the caller. */
+bool zmkx_tapdance_get(uint8_t slot, struct zmkx_tapdance_view *out);
+void zmkx_tapdance_set(uint8_t slot, const struct zmkx_tapdance_view *view);
+/* Central only: the behaviour's pressed and released events. */
+void zmkx_tapdance_press(uint32_t slot);
+void zmkx_tapdance_release(uint32_t slot);
+
 void zmkx_oled_apply(uint8_t side, uint8_t mode);
 uint8_t zmkx_oled_mode(uint8_t side);
 

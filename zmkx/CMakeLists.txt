@@ -11,6 +11,7 @@ if(CONFIG_ZMKX)
     src/sofle_meta.c
     src/sofle_turn.c
     src/sofle_macro.c
+    src/sofle_tapdance.c
     src/sofle_oled.c
     src/sofle_light.c
   )

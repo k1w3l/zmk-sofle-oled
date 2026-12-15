@@ -66,6 +66,31 @@ static bool zmkx_encode_macros(pb_ostream_t *stream, const pb_field_t *field, vo
     return true;
 }
 
+/* Tap dance slots, through a callback like the macros. Only slots with an action go out. */
+static bool zmkx_encode_tapdances(pb_ostream_t *stream, const pb_field_t *field, void *const *arg) {
+    ARG_UNUSED(arg);
+    for (uint8_t slot = 0; slot < ZMKX_TAPDANCE_SLOTS; slot++) {
+        struct zmkx_tapdance_view view;
+        if (!zmkx_tapdance_get(slot, &view) || view.count == 0) {
+            continue;
+        }
+        zmk_sofle_TapDanceSlot out = zmk_sofle_TapDanceSlot_init_zero;
+        out.index = slot;
+        out.term_ms = view.term_ms;
+        for (uint8_t tap = 0; tap < view.count && tap < ARRAY_SIZE(out.taps); tap++) {
+            out.taps[tap].behavior_id = view.taps[tap].id;
+            out.taps[tap].param1 = view.taps[tap].p1;
+            out.taps[tap].param2 = view.taps[tap].p2;
+            out.taps_count++;
+        }
+        if (!pb_encode_tag_for_field(stream, field) ||
+            !pb_encode_submessage(stream, zmk_sofle_TapDanceSlot_fields, &out)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static void zmkx_fill_state(zmk_sofle_State *state) {
     *state = (zmk_sofle_State)zmk_sofle_State_init_zero;
     state->has_battery = true;
@@ -155,6 +180,7 @@ static void zmkx_fill_state(zmk_sofle_State *state) {
     }
 
     state->macros.funcs.encode = zmkx_encode_macros;
+    state->tapdances.funcs.encode = zmkx_encode_tapdances;
 
 #if IS_ENABLED(CONFIG_ZMK_BLE)
     int active = zmk_ble_active_profile_index();
@@ -304,6 +330,34 @@ zmk_studio_Response sofle_set_bt_style(const zmk_studio_Request *req) {
 }
 
 /* LED of the Bluetooth indicator (0..6), or 255 for off. */
+/* Slot 0..7. term_ms 0 keeps the 200 ms default, other values are clamped to 50..1000.
+ * taps_count 0 clears the slot. */
+zmk_studio_Response sofle_set_tapdance(const zmk_studio_Request *req) {
+    const zmk_sofle_TapDanceSlot *in = &req->subsystem.sofle.request_type.sofle_set_tapdance.slot;
+    if (in->index >= ZMKX_TAPDANCE_SLOTS) {
+        return SOFLE_RESPONSE(sofle_set_tapdance, false);
+    }
+    struct zmkx_tapdance_view view = {0};
+    uint32_t term = in->term_ms;
+    if (term == 0) {
+        term = 200;
+    } else if (term < 50) {
+        term = 50;
+    } else if (term > 1000) {
+        term = 1000;
+    }
+    view.term_ms = (uint16_t)term;
+    uint8_t count = in->taps_count > ZMKX_TAPDANCE_TAPS ? ZMKX_TAPDANCE_TAPS : in->taps_count;
+    for (uint8_t tap = 0; tap < count; tap++) {
+        view.taps[tap].id = in->taps[tap].behavior_id;
+        view.taps[tap].p1 = in->taps[tap].param1;
+        view.taps[tap].p2 = in->taps[tap].param2;
+    }
+    view.count = count;
+    zmkx_tapdance_set((uint8_t)in->index, &view);
+    return SOFLE_RESPONSE(sofle_set_tapdance, true);
+}
+
 zmk_studio_Response sofle_set_bt_indicator(const zmk_studio_Request *req) {
     uint32_t led = req->subsystem.sofle.request_type.sofle_set_bt_indicator;
     if (led > UINT8_MAX) {
@@ -412,6 +466,7 @@ ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_activate_profile, ZMK_STUDIO_RPC_HANDLER_
 ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_get_active_profile, ZMK_STUDIO_RPC_HANDLER_UNSECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_set_bt_style, ZMK_STUDIO_RPC_HANDLER_SECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_set_bt_indicator, ZMK_STUDIO_RPC_HANDLER_SECURED);
+ZMK_RPC_SUBSYSTEM_HANDLER(sofle, sofle_set_tapdance, ZMK_STUDIO_RPC_HANDLER_SECURED);
 
 static int zmkx_settings_reset(void) {
     zmkx_reset();

@@ -1,0 +1,5 @@
+description: Plays the action of a zmkX tap dance slot (0..7) for the number of taps.
+
+compatible: "zmk,behavior-sofle-tapdance"
+
+include: one_param.yaml

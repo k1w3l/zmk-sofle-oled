@@ -96,6 +96,19 @@ struct zmkx_bt_persisted {
 static struct zmkx_bt_persisted bt;
 static struct k_work_delayable bt_save_work;
 
+/* Tap dance slots, in their own key (zmkx/td), read and written as a whole. The runtime
+ * state (taps counted, keys held) is not stored: it lives in td_run below. td_lock
+ * guards this struct and td_run against the RPC thread and the behaviour's events. */
+#define ZMKX_TD_VERSION 1
+
+struct zmkx_td_persisted {
+    uint32_t version;
+    struct zmkx_tapdance_view slot[ZMKX_TAPDANCE_SLOTS];
+};
+
+static struct zmkx_td_persisted td;
+static K_MUTEX_DEFINE(td_lock);
+
 /* Battery filter, one per side. The first reading after wake can read high while
  * the cells recover, so a rise is shown only once it has held for a while. Drops
  * are always shown. */
@@ -150,6 +163,14 @@ static void zmkx_bt_save(void) {
     k_work_reschedule(&bt_save_work, K_MSEC(CONFIG_ZMK_SETTINGS_SAVE_DEBOUNCE));
 }
 
+/* Written at once on each set, like zmkx_save: the host expects the change to stick. */
+static void zmkx_td_save(const struct zmkx_td_persisted *snap) {
+    int ret = settings_save_one("zmkx/td", snap, sizeof(*snap));
+    if (ret) {
+        LOG_WRN("tap dance settings save failed: %d", ret);
+    }
+}
+
 static void zmkx_idle_defaults(void) {
     store.keep_on = false;
     store.timeout_usb_s = ZMKX_DEFAULT_TIMEOUT_USB_S;
@@ -185,6 +206,13 @@ static int zmkx_settings_set(const char *name, size_t len, settings_read_cb read
         }
         return 0;
     }
+    if (settings_name_steq(name, "td", &next) && !next) {
+        if (len == sizeof(td)) {
+            int ret = read_cb(cb_arg, &td, sizeof(td));
+            return ret < 0 ? ret : 0;
+        }
+        return 0;
+    }
     if (!settings_name_steq(name, "store", &next) || next) {
         return -ENOENT;
     }
@@ -215,6 +243,15 @@ static int zmkx_settings_commit(void) {
         bt.version = ZMKX_BT_VERSION;
         bt.indicator_led = ZMKX_BT_LED_OFF;
     }
+    if (td.version != ZMKX_TD_VERSION) {
+        memset(&td, 0, sizeof(td));
+        td.version = ZMKX_TD_VERSION;
+    }
+    for (int i = 0; i < ZMKX_TAPDANCE_SLOTS; i++) {
+        if (td.slot[i].count > ZMKX_TAPDANCE_TAPS) {
+            td.slot[i].count = ZMKX_TAPDANCE_TAPS;
+        }
+    }
     if (layers.count > ZMKX_LAYER_STYLES) {
         layers.count = ZMKX_LAYER_STYLES;
     }
@@ -237,6 +274,12 @@ void zmkx_reset(void) {
     bt.version = ZMKX_BT_VERSION;
     bt.indicator_led = ZMKX_BT_LED_OFF;
     settings_delete("zmkx/bt");
+
+    k_mutex_lock(&td_lock, K_FOREVER);
+    memset(&td, 0, sizeof(td));
+    td.version = ZMKX_TD_VERSION;
+    k_mutex_unlock(&td_lock);
+    settings_delete("zmkx/td");
 }
 
 bool zmkx_layer_style_find(uint8_t layer_id, struct zmkx_layer_style *out) {
@@ -393,10 +436,11 @@ struct zmkx_bind zmkx_encoder_effective(uint8_t layer_id, int layer_index, uint8
     return zmkx_default_bind(layer_index, direction);
 }
 
-static void zmkx_invoke(struct zmkx_bind bind) {
+/* One edge of the behaviour bound to a local id: pressed or released. */
+static void zmkx_send(struct zmkx_bind bind, bool pressed) {
 #if !IS_ENABLED(CONFIG_ZMK_BEHAVIOR_LOCAL_IDS)
     ARG_UNUSED(bind);
-    return;
+    ARG_UNUSED(pressed);
 #else
     const char *name = zmk_behavior_find_behavior_name_from_local_id(bind.id);
     if (!name) {
@@ -414,9 +458,13 @@ static void zmkx_invoke(struct zmkx_bind bind) {
         .position = ZMK_KEYMAP_LEN,
         .timestamp = k_uptime_get(),
     };
-    zmk_behavior_invoke_binding(&binding, event, true);
-    zmk_behavior_invoke_binding(&binding, event, false);
+    zmk_behavior_invoke_binding(&binding, event, pressed);
 #endif
+}
+
+static void zmkx_invoke(struct zmkx_bind bind) {
+    zmkx_send(bind, true);
+    zmkx_send(bind, false);
 }
 
 void zmkx_encoder_invoke(uint8_t sensor, uint32_t direction) {
@@ -498,6 +546,186 @@ void zmkx_macro_start(uint32_t slot) {
     k_work_reschedule(&player.work, K_NO_WAIT);
 }
 
+bool zmkx_tapdance_get(uint8_t slot, struct zmkx_tapdance_view *out) {
+    if (slot >= ZMKX_TAPDANCE_SLOTS || !out) {
+        return false;
+    }
+    k_mutex_lock(&td_lock, K_FOREVER);
+    *out = td.slot[slot];
+    k_mutex_unlock(&td_lock);
+    return true;
+}
+
+void zmkx_tapdance_set(uint8_t slot, const struct zmkx_tapdance_view *view) {
+    if (slot >= ZMKX_TAPDANCE_SLOTS || !view) {
+        return;
+    }
+    struct zmkx_tapdance_view next = *view;
+    if (next.count > ZMKX_TAPDANCE_TAPS) {
+        next.count = ZMKX_TAPDANCE_TAPS;
+    }
+    if (next.count == 0) {
+        memset(next.taps, 0, sizeof(next.taps));
+    }
+    struct zmkx_td_persisted snap;
+    k_mutex_lock(&td_lock, K_FOREVER);
+    td.version = ZMKX_TD_VERSION;
+    td.slot[slot] = next;
+    snap = td;
+    k_mutex_unlock(&td_lock);
+    zmkx_td_save(&snap);
+}
+
+/* Tap dance runtime. Central only: the peripheral instantiates the behaviour but never
+ * runs it, as in zmkx_encoder_invoke. At most one sequence is open at a time; a press
+ * on another slot resolves the open one first. */
+#if IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+#define ZMKX_TD_CENTRAL 0
+#else
+#define ZMKX_TD_CENTRAL 1
+#endif
+
+#if ZMKX_TD_CENTRAL
+#define ZMKX_TD_TERM_DEFAULT_MS 200
+
+enum zmkx_td_fire_kind {
+    ZMKX_TD_FIRE_NONE,
+    ZMKX_TD_FIRE_TAP,     /* press and release */
+    ZMKX_TD_FIRE_HOLD,    /* press; released later by ZMKX_TD_FIRE_RELEASE */
+    ZMKX_TD_FIRE_RELEASE,
+};
+
+/* What to send to the behaviour, decided under td_lock and sent after it is released. */
+struct zmkx_td_fire {
+    enum zmkx_td_fire_kind kind;
+    struct zmkx_bind bind;
+};
+
+static struct {
+    uint8_t taps;  /* presses in the open sequence */
+    uint8_t down;  /* keys of this slot still held */
+    bool holding;  /* an action is pressed and waits for the last key to be released */
+    struct zmkx_bind held;
+} td_run[ZMKX_TAPDANCE_SLOTS];
+
+static int td_pending = -1; /* slot whose window is open, or -1 */
+static struct k_work_delayable td_work;
+
+static void zmkx_td_fire_send(const struct zmkx_td_fire *fire) {
+    switch (fire->kind) {
+    case ZMKX_TD_FIRE_TAP:
+        zmkx_invoke(fire->bind);
+        break;
+    case ZMKX_TD_FIRE_HOLD:
+        zmkx_send(fire->bind, true);
+        break;
+    case ZMKX_TD_FIRE_RELEASE:
+        zmkx_send(fire->bind, false);
+        break;
+    default:
+        break;
+    }
+}
+
+/* Closes the sequence of a slot: the action for min(taps, defined) is picked. If a key
+ * of the slot is still down, that action stays pressed until the key comes up. Caller
+ * holds td_lock. */
+static struct zmkx_td_fire zmkx_td_resolve_locked(uint8_t slot) {
+    struct zmkx_td_fire fire = {.kind = ZMKX_TD_FIRE_NONE};
+    if (td_pending == slot) {
+        td_pending = -1;
+        k_work_cancel_delayable(&td_work);
+    }
+    uint8_t taps = td_run[slot].taps;
+    uint8_t count = td.slot[slot].count;
+    td_run[slot].taps = 0;
+    if (taps == 0 || count == 0) {
+        return fire;
+    }
+    uint8_t n = taps < count ? taps : count;
+    fire.bind = td.slot[slot].taps[n - 1];
+    if (td_run[slot].down > 0) {
+        fire.kind = ZMKX_TD_FIRE_HOLD;
+        td_run[slot].holding = true;
+        td_run[slot].held = fire.bind;
+    } else {
+        fire.kind = ZMKX_TD_FIRE_TAP;
+    }
+    return fire;
+}
+
+static void zmkx_td_timeout(struct k_work *work) {
+    ARG_UNUSED(work);
+    struct zmkx_td_fire fire = {.kind = ZMKX_TD_FIRE_NONE};
+    k_mutex_lock(&td_lock, K_FOREVER);
+    if (td_pending >= 0) {
+        uint8_t slot = (uint8_t)td_pending;
+        td_pending = -1;
+        fire = zmkx_td_resolve_locked(slot);
+    }
+    k_mutex_unlock(&td_lock);
+    zmkx_td_fire_send(&fire);
+}
+
+void zmkx_tapdance_press(uint32_t slot) {
+    if (slot >= ZMKX_TAPDANCE_SLOTS) {
+        return;
+    }
+    struct zmkx_td_fire first = {.kind = ZMKX_TD_FIRE_NONE};
+    struct zmkx_td_fire second = {.kind = ZMKX_TD_FIRE_NONE};
+
+    k_mutex_lock(&td_lock, K_FOREVER);
+    /* Another slot still open is resolved before this press counts. */
+    if (td_pending >= 0 && td_pending != (int)slot) {
+        first = zmkx_td_resolve_locked((uint8_t)td_pending);
+    }
+    if (td_run[slot].down < UINT8_MAX) {
+        td_run[slot].down++;
+    }
+    /* While an earlier action of this slot is still held, the key only adds a holder. */
+    if (!td_run[slot].holding && td.slot[slot].count > 0) {
+        if (td_run[slot].taps < UINT8_MAX) {
+            td_run[slot].taps++;
+        }
+        if (td_run[slot].taps >= td.slot[slot].count) {
+            second = zmkx_td_resolve_locked((uint8_t)slot);
+        } else {
+            uint16_t term = td.slot[slot].term_ms ? td.slot[slot].term_ms : ZMKX_TD_TERM_DEFAULT_MS;
+            td_pending = (int)slot;
+            k_work_reschedule(&td_work, K_MSEC(term));
+        }
+    }
+    k_mutex_unlock(&td_lock);
+
+    zmkx_td_fire_send(&first);
+    zmkx_td_fire_send(&second);
+}
+
+void zmkx_tapdance_release(uint32_t slot) {
+    if (slot >= ZMKX_TAPDANCE_SLOTS) {
+        return;
+    }
+    struct zmkx_td_fire fire = {.kind = ZMKX_TD_FIRE_NONE};
+
+    k_mutex_lock(&td_lock, K_FOREVER);
+    if (td_run[slot].down > 0) {
+        td_run[slot].down--;
+    }
+    if (td_run[slot].down == 0 && td_run[slot].holding) {
+        td_run[slot].holding = false;
+        fire.kind = ZMKX_TD_FIRE_RELEASE;
+        fire.bind = td_run[slot].held;
+    }
+    /* A slot still in its window with no key down is left to the timeout: it taps. */
+    k_mutex_unlock(&td_lock);
+
+    zmkx_td_fire_send(&fire);
+}
+#else
+void zmkx_tapdance_press(uint32_t slot) { ARG_UNUSED(slot); }
+void zmkx_tapdance_release(uint32_t slot) { ARG_UNUSED(slot); }
+#endif
+
 uint8_t zmkx_oled_mode(uint8_t side) { return side < 2 ? store.oled[side] : 0; }
 
 void zmkx_speed_set(uint8_t speed) {
@@ -542,6 +770,9 @@ static int zmkx_init(void) {
     k_work_init_delayable(&player.work, zmkx_macro_work);
     k_work_init_delayable(&layers_save_work, zmkx_layers_save_work);
     k_work_init_delayable(&bt_save_work, zmkx_bt_save_work);
+#if ZMKX_TD_CENTRAL
+    k_work_init_delayable(&td_work, zmkx_td_timeout);
+#endif
 #if IS_ENABLED(CONFIG_ZMK_BATTERY)
     /* 0 means no reading yet: noting it would show 0% until the real one arrives. */
     uint8_t soc = zmk_battery_state_of_charge();

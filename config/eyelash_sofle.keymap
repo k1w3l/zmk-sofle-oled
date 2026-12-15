@@ -63,6 +63,173 @@
             display-name = "zmkX Macro";
         };
 
+        acl_a_circ: acl_a_circ {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(N6) &kp A>;
+            display-name = "â";
+        };
+        acl_e_circ: acl_e_circ {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(N6) &kp E>;
+            display-name = "ê";
+        };
+        acl_i_circ: acl_i_circ {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(N6) &kp I>;
+            display-name = "î";
+        };
+        acl_o_circ: acl_o_circ {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(N6) &kp O>;
+            display-name = "ô";
+        };
+        acl_u_circ: acl_u_circ {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(N6) &kp U>;
+            display-name = "û";
+        };
+        acu_a_circ: acu_a_circ {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(N6) &kp LS(A)>;
+            display-name = "Â";
+        };
+        acu_e_circ: acu_e_circ {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(N6) &kp LS(E)>;
+            display-name = "Ê";
+        };
+        acu_i_circ: acu_i_circ {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(N6) &kp LS(I)>;
+            display-name = "Î";
+        };
+        acu_o_circ: acu_o_circ {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(N6) &kp LS(O)>;
+            display-name = "Ô";
+        };
+        acu_u_circ: acu_u_circ {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(N6) &kp LS(U)>;
+            display-name = "Û";
+        };
+        acl_a_tilde: acl_a_tilde {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(GRAVE) &kp A>;
+            display-name = "ã";
+        };
+        acl_e_tilde: acl_e_tilde {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(GRAVE) &kp E>;
+            display-name = "ẽ";
+        };
+        acl_i_tilde: acl_i_tilde {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(GRAVE) &kp I>;
+            display-name = "ĩ";
+        };
+        acl_o_tilde: acl_o_tilde {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(GRAVE) &kp O>;
+            display-name = "õ";
+        };
+        acl_u_tilde: acl_u_tilde {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(GRAVE) &kp U>;
+            display-name = "ũ";
+        };
+        acu_a_tilde: acu_a_tilde {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(GRAVE) &kp LS(A)>;
+            display-name = "Ã";
+        };
+        acu_e_tilde: acu_e_tilde {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(GRAVE) &kp LS(E)>;
+            display-name = "Ẽ";
+        };
+        acu_i_tilde: acu_i_tilde {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(GRAVE) &kp LS(I)>;
+            display-name = "Ĩ";
+        };
+        acu_o_tilde: acu_o_tilde {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(GRAVE) &kp LS(O)>;
+            display-name = "Õ";
+        };
+        acu_u_tilde: acu_u_tilde {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <5>;
+            tap-ms = <5>;
+            bindings = <&macro_tap &kp LS(GRAVE) &kp LS(U)>;
+            display-name = "Ũ";
+        };
+
+        sofle_tapdance: sofle_tapdance {
+            compatible = "zmk,behavior-sofle-tapdance";
+            #binding-cells = <1>;
+            display-name = "zmkX Tap Dance";
+        };
+
         sofle_oled: sofle_oled {
             compatible = "zmk,behavior-sofle-oled";
             #binding-cells = <2>;
