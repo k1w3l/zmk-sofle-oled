@@ -132,8 +132,11 @@ python3 scripts/oled-anim.py --input <ficheiro.gif | diretório com .png> --name
 ```
 
 - Entrada: GIF (decodificado em stdlib, com LZW, disposal e entrelaçamento), um PNG, ou um diretório de PNG (ordenado por nome).
-- Conversão: composição sobre preto, redimensionamento letterbox para 128x32 (nearest), e binarização.
-  Limiar 128 por omissão. `--dither` usa Floyd-Steinberg. O branco é aceso.
+- Conversão: composição sobre preto, letterbox para 128x32 (nearest), recorte das 68 colunas
+  centrais, faixa 68x32 no meio de um quadro **68x68** e **rotação de 90° no sentido horário**
+  (a orientação das originais, como o gato: o widget desenha num canvas retrato que o
+  nice_oled gira para o painel). Depois, binarização. Limiar 128 por omissão. `--dither` usa
+  Floyd-Steinberg. O branco é aceso. O `.h` gerado traz `ZMKX_OLED_<ID>_ROT90 1`.
 - Frames: se houver mais que `--max-frames` (omissão 64, máximo 255), são escolhidos uniformemente.
 - Saída: `zmkx/oled_anims/<id>/<id>.c` e `<id>.h` (dentro de `/home/kiwel/zmk/zmk-sofle-oled/`). O `<id>` é o nome em slug.
   Também grava `~/git/zmkx/assets/oled/<id>/preview.gif` (+ `preview.png`) e acrescenta a entrada
@@ -147,6 +150,14 @@ Validado com um GIF de 16 frames gerado no próprio teste (fundo xadrez e bola a
 - Os bitmaps gerados no `.c` correspondem bit a bit aos frames convertidos (16/16).
 - `gcc -fsyntax-only` aceita o `.c`/`.h` com um `lvgl.h` mínimo (não é o LVGL real).
 - O teste foi removido do `index.json` e das pastas de saída depois da verificação.
+
+### Ajuste de animações já importadas
+
+- `scripts/oled-resize.py`: recorta o centro de frames 128x32 antigos e centraliza em 68x68
+  (a área útil do widget periférico). Pula o que já está 68x68.
+- `scripts/oled-rotate.py`: gira cada frame 68x68 90° no sentido horário e grava
+  `ZMKX_OLED_<ID>_ROT90 1` no `.h`; se o define já existe, não gira outra vez.
+- Os dois refazem `preview.gif/png` em `assets/oled/<id>/`.
 
 ## 7. Export de previews: `assets/oled/export_previews.py`
 

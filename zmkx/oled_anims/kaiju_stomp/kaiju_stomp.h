@@ -7,5 +7,6 @@
 #define ZMKX_OLED_KAIJU_STOMP_FPS 8
 #define ZMKX_OLED_KAIJU_STOMP_W 68
 #define ZMKX_OLED_KAIJU_STOMP_H 68
+#define ZMKX_OLED_KAIJU_STOMP_ROT90 1
 
 extern const lv_img_dsc_t *zmkx_oled_kaiju_stomp_imgs[];

@@ -7,5 +7,6 @@
 #define ZMKX_OLED_KAIJU_BEAM_FPS 10
 #define ZMKX_OLED_KAIJU_BEAM_W 68
 #define ZMKX_OLED_KAIJU_BEAM_H 68
+#define ZMKX_OLED_KAIJU_BEAM_ROT90 1
 
 extern const lv_img_dsc_t *zmkx_oled_kaiju_beam_imgs[];

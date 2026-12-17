@@ -2,10 +2,19 @@
 """Importa uma animação (GIF ou diretório de PNG) para o OLED do Sofle.
 
 Converte para o formato que o zmk-nice-oled usa (LVGL 1 bpp, LV_IMG_CF_INDEXED_1BIT),
-na área útil do widget periférico de 68x68 px (letterbox: a imagem é ajustada dentro
-de 68x68 sem cortar, e o resto fica apagado). O painel SSD1306 do Eyelash Sofle é
-128x32 (ver boards/shields/eyelash_sofle/eyelash_sofle.dtsi); a animação é
-centrada nessa área de 68x68.
+na área útil do widget periférico de 68x68 px. O painel SSD1306 do Eyelash Sofle é
+128x32 (ver boards/shields/eyelash_sofle/eyelash_sofle.dtsi); o widget desenha num
+canvas retrato 68x68 que é rotacionado para o painel.
+
+Pipeline (o mesmo recorte que o oled-resize.py fazia, mas já rotacionado):
+  1. letterbox da imagem numa faixa paisagem 128x32 (sem cortar);
+  2. recorte das 68 colunas centrais (x = 30..97): faixa paisagem 68x32;
+  3. faixa no meio vertical de um quadro 68x68 (linhas 18..49), resto apagado;
+  4. rotação de 90 graus PARA A DIREITA (horário) do quadro 68x68:
+     pixel (x, y) -> (67 - y, x). A faixa 68x32 vira 32x68 centrada na horizontal.
+  As animações importadas saem com #define ZMKX_OLED_<ID>_ROT90 1 no .h.
+  Animações antigas que ainda não giraram são tratadas por scripts/oled-rotate.py
+  (idempotente, via esse mesmo define).
 
 Uso:
   oled-anim.py --input <ficheiro.gif | diretório com .png> --name "<nome>" --fps <n>
@@ -34,6 +43,11 @@ DISP_W, DISP_H = 68, 68   # área útil do widget periférico (nice_oled)
 MAX_FRAMES_DEFAULT = 64   # 64 x 620 bytes (8 paleta + 9*68 bitmap) = ~39 KB de flash
 MAX_FPS = 30
 PREVIEW_SCALE = 3
+
+# Faixa paisagem onde a imagem é encaixada antes do recorte (mesmo painel 128x32).
+BAND_W, BAND_H = 128, 32
+BAND_SRC_X = (BAND_W - DISP_W) // 2   # 30: primeira coluna do centro de 68
+BAND_DST_Y = (DISP_H - BAND_H) // 2   # 18: primeira linha da faixa no quadro 68x68
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # .../zmk-sofle-oled
 OUT_C_DIR = os.path.join(ROOT, "zmkx", "oled_anims")
@@ -354,46 +368,77 @@ def gif_read(path):
 
 # ---------------------------------------------------------------- imagem -> 1 bpp
 
-def fit_gray(rgba, w, h):
-    """Letterbox DISP_W x DISP_H (nearest). Fundo preto. Devolve lista de luminância 0..255."""
-    gray = [0.0] * (DISP_W * DISP_H)
-    scale = min(DISP_W / w, DISP_H / h)
-    nw = max(1, min(DISP_W, round(w * scale)))
-    nh = max(1, min(DISP_H, round(h * scale)))
-    ox = (DISP_W - nw) // 2
-    oy = (DISP_H - nh) // 2
+def fit_gray(rgba, w, h, box_w=DISP_W, box_h=DISP_H):
+    """Letterbox box_w x box_h (nearest). Fundo preto. Devolve lista de luminância 0..255."""
+    gray = [0.0] * (box_w * box_h)
+    scale = min(box_w / w, box_h / h)
+    nw = max(1, min(box_w, round(w * scale)))
+    nh = max(1, min(box_h, round(h * scale)))
+    ox = (box_w - nw) // 2
+    oy = (box_h - nh) // 2
     for y in range(nh):
         sy = min(h - 1, (y * h) // nh)
         for x in range(nw):
             sx = min(w - 1, (x * w) // nw)
             o = (sy * w + sx) * 4
             r, g, b, a = rgba[o], rgba[o + 1], rgba[o + 2], rgba[o + 3]
-            gray[(oy + y) * DISP_W + ox + x] = (0.299 * r + 0.587 * g + 0.114 * b) * a / 255.0
+            gray[(oy + y) * box_w + ox + x] = (0.299 * r + 0.587 * g + 0.114 * b) * a / 255.0
     return gray
 
 
-def to_lit(gray, dither):
+def to_lit(gray, dither, box_w=DISP_W, box_h=DISP_H):
     """1 = pixel aceso (branco). Limiar 128, ou Floyd-Steinberg com --dither."""
     if not dither:
         return bytearray(1 if v >= 128 else 0 for v in gray)
     g = list(gray)
-    lit = bytearray(DISP_W * DISP_H)
-    for y in range(DISP_H):
-        for x in range(DISP_W):
-            i = y * DISP_W + x
+    lit = bytearray(box_w * box_h)
+    for y in range(box_h):
+        for x in range(box_w):
+            i = y * box_w + x
             old = g[i]
             new = 255.0 if old >= 128 else 0.0
             lit[i] = 1 if new else 0
             err = old - new
-            if x + 1 < DISP_W:
+            if x + 1 < box_w:
                 g[i + 1] += err * 7 / 16
-            if y + 1 < DISP_H:
+            if y + 1 < box_h:
                 if x > 0:
-                    g[i + DISP_W - 1] += err * 3 / 16
-                g[i + DISP_W] += err * 5 / 16
-                if x + 1 < DISP_W:
-                    g[i + DISP_W + 1] += err * 1 / 16
+                    g[i + box_w - 1] += err * 3 / 16
+                g[i + box_w] += err * 5 / 16
+                if x + 1 < box_w:
+                    g[i + box_w + 1] += err * 1 / 16
     return lit
+
+
+def band_lit(rgba, w, h, dither):
+    """Imagem de origem -> faixa paisagem 68x32 (letterbox 128x32 e recorte das 68 colunas centrais).
+
+    Mesmo recorte que o oled-resize.py fazia. Devolve 1 = aceso, tamanho DISP_W x BAND_H.
+    """
+    gray = fit_gray(rgba, w, h, BAND_W, BAND_H)
+    cropped = [gray[y * BAND_W + BAND_SRC_X + x] for y in range(BAND_H) for x in range(DISP_W)]
+    return to_lit(cropped, dither, DISP_W, BAND_H)
+
+
+def rotate_cw(lit):
+    """Gira um quadro DISP_W x DISP_H 90 graus para a direita (horário): (x, y) -> (DISP_H-1-y, x)."""
+    out = bytearray(DISP_W * DISP_H)
+    for y in range(DISP_H):
+        for x in range(DISP_W):
+            out[x * DISP_W + (DISP_H - 1 - y)] = lit[y * DISP_W + x]
+    return out
+
+
+def band_to_frame(band):
+    """Faixa 68x32 -> quadro 68x68 centrado verticalmente -> rotacionado 90 graus horário.
+
+    Resultado: a faixa fica 32x68, centrada horizontalmente (é a orientação que o widget usa).
+    """
+    canvas = bytearray(DISP_W * DISP_H)
+    for y in range(BAND_H):
+        dst = (BAND_DST_Y + y) * DISP_W
+        canvas[dst:dst + DISP_W] = band[y * DISP_W:(y + 1) * DISP_W]
+    return rotate_cw(canvas)
 
 
 def pack_frame_c_bytes(lit):
@@ -459,10 +504,11 @@ def c_source(aid, frames_bytes):
     return "\n".join(lines)
 
 
-def h_source(aid, n, fps):
+def h_source(aid, n, fps, rot90=False):
+    """.h da animação. rot90=True marca que os frames já estão girados 90 graus horário."""
     up = f"ZMKX_OLED_{aid.upper()}"
     sym = f"zmkx_oled_{aid}"
-    return "\n".join([
+    lines = [
         f"/* Gerado por scripts/oled-anim.py ({aid}). Não editar à mão. */",
         "#pragma once",
         "",
@@ -472,10 +518,15 @@ def h_source(aid, n, fps):
         f"#define {up}_FPS {fps}",
         f"#define {up}_W {DISP_W}",
         f"#define {up}_H {DISP_H}",
+    ]
+    if rot90:
+        lines.append(f"#define {up}_ROT90 1")
+    lines += [
         "",
         f"extern const lv_img_dsc_t *{sym}_imgs[];",
         "",
-    ])
+    ]
+    return "\n".join(lines)
 
 
 def update_index(index_path, entry):
@@ -553,7 +604,7 @@ def run(args):
     frames_bytes = []  # só bitmap; a paleta entra no C via ZMKX_OLED_PAL
     lits = []
     for w, h, rgba in raw_frames:
-        lit = to_lit(fit_gray(rgba, w, h), args.dither)
+        lit = band_to_frame(band_lit(rgba, w, h, args.dither))  # 68x68, já girado 90 graus horário
         lits.append(lit)
         frames_bytes.append(pack_frame_c_bytes(lit))
 
@@ -562,7 +613,7 @@ def run(args):
     with open(os.path.join(out_dir, f"{aid}.c"), "w", encoding="utf-8") as f:
         f.write(c_source(aid, frames_bytes))
     with open(os.path.join(out_dir, f"{aid}.h"), "w", encoding="utf-8") as f:
-        f.write(h_source(aid, len(frames_bytes), fps))
+        f.write(h_source(aid, len(frames_bytes), fps, rot90=True))
 
     # preview: branco = aceso, quase preto = apagado. Uma escrita por diretório de assets.
     scaled = [scale_nn(m, DISP_W, DISP_H, PREVIEW_SCALE) for m in lits]
